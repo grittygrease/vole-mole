@@ -141,7 +141,7 @@ struct faest::OWF_CONSTANTS<faest::secpar::s128, vole_mole::ihat::detail::OWF_UN
 namespace vole_mole::ihat::detail {
 
 using UnboundRedeemParams = VoleithParams<OWF_UNBOUND_IHAT_REDEEM>;
-static_assert(is_em128f_variant<UnboundRedeemParams>());
+static_assert(is_em128_variant<UnboundRedeemParams>());
 static_assert(UNBOUND_REDEEM_WIT_OFF_R == 0 && R_BYTES >= UnboundRedeemParams::secpar_bytes);
 
 struct UnboundRedeemRelation {

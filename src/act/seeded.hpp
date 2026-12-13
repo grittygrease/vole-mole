@@ -15,6 +15,8 @@ namespace vole_mole::act::detail {
 constexpr size_t SEED_BYTES = 32;
 using Seed = std::array<uint8_t, SEED_BYTES>;
 
+inline namespace VOLE_MOLE_ACT_ABI_NAMESPACE {
+
 // As act::issue_request, but using seed as the source of randomness.
 //
 // Throws std::invalid_argument if t_init is 0, std::bad_alloc if memory allocation fails, and
@@ -29,6 +31,8 @@ IssueRequestResult issue_request_with_seed(Credits t_init, const Context& ctx_is
 // number generator.
 SpendRequestResult spend_request_with_seed(Token&& token, const uov::PublicKey& pk, Credits d,
                                            const Context& ctx_iss, const Seed& seed);
+
+} // namespace VOLE_MOLE_ACT_ABI_NAMESPACE
 
 } // namespace vole_mole::act::detail
 

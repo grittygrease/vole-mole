@@ -3,6 +3,22 @@
 #ifndef VOLE_MOLE_IHAT_HPP
 #define VOLE_MOLE_IHAT_HPP
 
+#if defined(__has_include)
+#if __has_include("vole_mole/config.hpp")
+#include "vole_mole/config.hpp"
+#endif
+#endif
+
+#ifndef VOLE_MOLE_EM128S
+#define VOLE_MOLE_EM128S 0
+#endif
+
+#if VOLE_MOLE_EM128S
+#define VOLE_MOLE_IHAT_ABI_NAMESPACE em128s_abi
+#else
+#define VOLE_MOLE_IHAT_ABI_NAMESPACE em128f_abi
+#endif
+
 #include "vole_mole/uov.hpp"
 
 #include <array>
@@ -17,19 +33,28 @@
 
 namespace vole_mole::ihat {
 
-// Version of the draft this implements.
-constexpr uint8_t VERSION = 0;
+namespace detail {
+struct TokenAccess;
+} // namespace detail
+
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
+// Whether this build uses FAEST-EM-128s instead of FAEST-EM-128f.
+constexpr bool EM128S = (VOLE_MOLE_EM128S != 0);
+
+// Version of the draft this implements (distinct for non-default suite profiles).
+constexpr uint8_t VERSION = EM128S ? 100 : 0;
 
 // The maximum size of an Anchor Set.
 constexpr size_t MAX_ANCHORS = 64;
 
 // Protocol messages.
-constexpr size_t NF_BYTES = 24;               // nullifier length
-constexpr size_t CTX_BYTES = 16;              // context length
-constexpr size_t CHALLENGE_DIGEST_BYTES = 32; // challenge digest length
-constexpr size_t ISSUE_PROOF_BYTES = 7272;    // issuance proof length
+constexpr size_t NF_BYTES = 24;                            // nullifier length
+constexpr size_t CTX_BYTES = 16;                           // context length
+constexpr size_t CHALLENGE_DIGEST_BYTES = 32;              // challenge digest length
+constexpr size_t ISSUE_PROOF_BYTES = EM128S ? 5512 : 7272; // issuance proof length
 constexpr size_t ISSUE_REQUEST_BYTES = uov::M + ISSUE_PROOF_BYTES;
-constexpr size_t REDEEM_PROOF_BYTES = 8751; // redemption proof length
+constexpr size_t REDEEM_PROOF_BYTES = EM128S ? 6469 : 8751; // redemption proof length
 constexpr size_t REDEEM_REQUEST_BYTES = NF_BYTES + REDEEM_PROOF_BYTES;
 using Nullifier = std::array<uint8_t, NF_BYTES>;
 using Context = std::array<uint8_t, CTX_BYTES>;
@@ -39,9 +64,9 @@ using IssueResponse = uov::Preimage;
 using RedeemRequest = std::array<uint8_t, REDEEM_REQUEST_BYTES>;
 
 // Protocol messages for unbound tokens.
-constexpr size_t UNBOUND_ISSUE_PROOF_BYTES = 6864; // issuance proof length
+constexpr size_t UNBOUND_ISSUE_PROOF_BYTES = EM128S ? 5248 : 6864; // issuance proof length
 constexpr size_t UNBOUND_ISSUE_REQUEST_BYTES = uov::M + UNBOUND_ISSUE_PROOF_BYTES;
-constexpr size_t UNBOUND_REDEEM_PROOF_BYTES = 12423; // redemption proof length
+constexpr size_t UNBOUND_REDEEM_PROOF_BYTES = EM128S ? 8845 : 12423; // redemption proof length
 constexpr size_t UNBOUND_REDEEM_REQUEST_BYTES = NF_BYTES + UNBOUND_REDEEM_PROOF_BYTES;
 using UnboundIssueRequest = std::array<uint8_t, UNBOUND_ISSUE_REQUEST_BYTES>;
 using UnboundRedeemRequest = std::array<uint8_t, UNBOUND_REDEEM_REQUEST_BYTES>;
@@ -66,10 +91,6 @@ class AnchorSet {
   private:
     std::vector<AnchorRef> keys_;
 };
-
-namespace detail {
-struct TokenAccess;
-} // namespace detail
 
 // A VOLE-IHAT token.
 class Token {
@@ -253,6 +274,8 @@ std::optional<Nullifier> unbound_finalize_redeem(const AnchorSet& anchors,
                                                  const UnboundRedeemRequest& request,
                                                  const Context& ctx_iss, const Context& ctx_red,
                                                  const ChallengeDigest& challenge_digest);
+
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
 
 } // namespace vole_mole::ihat
 

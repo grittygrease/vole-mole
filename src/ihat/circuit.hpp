@@ -26,25 +26,38 @@
 namespace vole_mole::ihat::detail {
 
 // The VOLEitH parameter set of a VOLE-IHAT relation, registered with faest-arch-opt as the "one-way
-// function" OWF. Same as faest::v3::faest_em_128_f, except for the OWF.
+// function" OWF. Same as faest::v3::faest_em_128_f or faest::v3::faest_em_128_s, except for the
+// OWF.
 template <faest::owf OWF>
-using VoleithParams =
+using VoleithParamsEm128f =
     faest::parameter_set<faest::secpar::s128, /* TAU */ 17, OWF, faest::prg::aes_ctr,
                          faest::prg::aes_ctr, faest::leaf_hash::aes_ctr, /* W_GRIND */ 8,
                          {faest::bavc::one_tree, /* T_OPEN */ 105},
                          /* CRT_VOLE_MASKS */ true, /* HASH_INPUTS_V3 */ true>;
 
-// Whether parameter set P matches faest::v3::faest_em_128_f (except for the OWF) and derives the
-// CRT VOLE masks from the witness, which must start with a uniform secret of at least secpar_bytes
-// bytes.
-template <typename P> constexpr bool is_em128f_variant() {
-    using EM128F = faest::v3::faest_em_128_f;
-    return std::is_same_v<typename P::bavc_t, EM128F::bavc_t> && P::tau_v == EM128F::tau_v &&
-           P::delta_bits_v == EM128F::delta_bits_v && P::vole_prg_v == EM128F::vole_prg_v &&
-           P::leaf_hash_v == EM128F::leaf_hash_v &&
-           P::use_crt_vole_masks == EM128F::use_crt_vole_masks &&
-           P::use_v3_hash_inputs == EM128F::use_v3_hash_inputs &&
-           P::use_grinding == EM128F::use_grinding && P::CONSTS::REUSE_CRT_WITNESS &&
+template <faest::owf OWF>
+using VoleithParamsEm128s =
+    faest::parameter_set<faest::secpar::s128, /* TAU */ 11, OWF, faest::prg::aes_ctr,
+                         faest::prg::aes_ctr, faest::leaf_hash::aes_ctr, /* W_GRIND */ 7,
+                         {faest::bavc::one_tree, /* T_OPEN */ 103},
+                         /* CRT_VOLE_MASKS */ true, /* HASH_INPUTS_V3 */ true>;
+
+template <faest::owf OWF>
+using VoleithParams =
+    std::conditional_t<EM128S, VoleithParamsEm128s<OWF>, VoleithParamsEm128f<OWF>>;
+
+// Whether parameter set P matches the active FAEST-EM-128 variant (except for the OWF) and derives
+// the CRT VOLE masks from the witness, which must start with a uniform secret of at least
+// secpar_bytes bytes.
+template <typename P> constexpr bool is_em128_variant() {
+    using EM128_BASE =
+        std::conditional_t<EM128S, faest::v3::faest_em_128_s, faest::v3::faest_em_128_f>;
+    return std::is_same_v<typename P::bavc_t, EM128_BASE::bavc_t> &&
+           P::tau_v == EM128_BASE::tau_v && P::delta_bits_v == EM128_BASE::delta_bits_v &&
+           P::vole_prg_v == EM128_BASE::vole_prg_v && P::leaf_hash_v == EM128_BASE::leaf_hash_v &&
+           P::use_crt_vole_masks == EM128_BASE::use_crt_vole_masks &&
+           P::use_v3_hash_inputs == EM128_BASE::use_v3_hash_inputs &&
+           P::use_grinding == EM128_BASE::use_grinding && P::CONSTS::REUSE_CRT_WITNESS &&
            P::CONSTS::CRT_LABEL_ROW_OFFSET == 0;
 }
 

@@ -18,7 +18,7 @@ namespace vole_mole::ihat::detail {
 
 // Version used for domain separation of unbound tokens. A future version of VOLE-IHAT may drop
 // support for binding the redemption context at issuance.
-constexpr uint8_t UNBOUND_VERSION = 1;
+constexpr uint8_t UNBOUND_VERSION = static_cast<uint8_t>(VERSION + 1);
 
 } // namespace vole_mole::ihat::detail
 

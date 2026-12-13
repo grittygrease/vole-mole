@@ -46,6 +46,8 @@ randomness_dep = faest_proj.get_variable('randomness_os_dep')
 pqov_proj = subproject('pqov')
 pqov_dep = pqov_proj.get_variable('pqov_dep').as_system()
 
+subdir('include/vole_mole')
+
 vole_mole_inc = include_directories('include')
 vole_mole_src_inc = include_directories('src')
 
@@ -56,6 +58,7 @@ vole_mole_lib = static_library('vole-mole',
   'src/pomfrit/pomfrit.cpp',
   'src/random.cpp',
   'src/uov/uov.cpp',
+  vole_mole_config_hpp,
   include_directories : [vole_mole_inc, vole_mole_src_inc],
   dependencies : [faest_dep, randomness_dep, pqov_dep],
 )
@@ -63,6 +66,7 @@ vole_mole_lib = static_library('vole-mole',
 vole_mole_dep = declare_dependency(
   link_with : vole_mole_lib,
   include_directories : vole_mole_inc,
+  sources : vole_mole_config_hpp,
 )
 
 if get_option('tests') or get_option('benchmarks')

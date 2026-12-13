@@ -3,6 +3,22 @@
 #ifndef VOLE_MOLE_ACT_HPP
 #define VOLE_MOLE_ACT_HPP
 
+#if defined(__has_include)
+#if __has_include("vole_mole/config.hpp")
+#include "vole_mole/config.hpp"
+#endif
+#endif
+
+#ifndef VOLE_MOLE_EM128S
+#define VOLE_MOLE_EM128S 0
+#endif
+
+#if VOLE_MOLE_EM128S
+#define VOLE_MOLE_ACT_ABI_NAMESPACE em128s_abi
+#else
+#define VOLE_MOLE_ACT_ABI_NAMESPACE em128f_abi
+#endif
+
 #include "vole_mole/uov.hpp"
 
 #include <array>
@@ -13,20 +29,29 @@
 
 namespace vole_mole::act {
 
-// Version of the draft this implements.
-constexpr uint8_t VERSION = 0;
+namespace detail {
+struct TokenAccess;
+} // namespace detail
+
+inline namespace VOLE_MOLE_ACT_ABI_NAMESPACE {
+
+// Whether this build uses FAEST-EM-128s instead of FAEST-EM-128f.
+constexpr bool EM128S = (VOLE_MOLE_EM128S != 0);
+
+// Version of the draft this implements (distinct for non-default suite profiles).
+constexpr uint8_t VERSION = EM128S ? 100 : 0;
 
 // Credit values, i.e., credits held by a token, refunds, and spends.
 using Credits = uint64_t;
 constexpr size_t CREDIT_BYTES = sizeof(Credits);
 
 // Protocol messages.
-constexpr size_t NF_BYTES = 24;            // nullifier length
-constexpr size_t CTX_BYTES = 16;           // issuance context length
-constexpr size_t COMMITMENT_BYTES = 32;    // commitment length
-constexpr size_t ISSUE_PROOF_BYTES = 7000; // issuance proof length
+constexpr size_t NF_BYTES = 24;                            // nullifier length
+constexpr size_t CTX_BYTES = 16;                           // issuance context length
+constexpr size_t COMMITMENT_BYTES = 32;                    // commitment length
+constexpr size_t ISSUE_PROOF_BYTES = EM128S ? 5336 : 7000; // issuance proof length
 constexpr size_t ISSUE_REQUEST_BYTES = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
-constexpr size_t SPEND_PROOF_BYTES = 17319; // spend proof length
+constexpr size_t SPEND_PROOF_BYTES = EM128S ? 12013 : 17319; // spend proof length
 constexpr size_t SPEND_REQUEST_BYTES =
     NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 constexpr size_t SPEND_RESPONSE_BYTES = CREDIT_BYTES + uov::N;
@@ -49,10 +74,6 @@ using SpendRequest = std::array<uint8_t, SPEND_REQUEST_BYTES>;
 // The spend response is <x'>_L || s', where x' is the refund and s' is the Issuer's signature over
 // the updated state.
 using SpendResponse = std::array<uint8_t, SPEND_RESPONSE_BYTES>;
-
-namespace detail {
-struct TokenAccess;
-} // namespace detail
 
 struct SpendRequestResult;
 
@@ -186,6 +207,8 @@ struct SpendResponseResult {
 std::optional<SpendResponseResult> spend_response(const uov::SecretKey& sk,
                                                   const SpendRequest& request,
                                                   const Context& ctx_iss, Credits refund);
+
+} // namespace VOLE_MOLE_ACT_ABI_NAMESPACE
 
 } // namespace vole_mole::act
 

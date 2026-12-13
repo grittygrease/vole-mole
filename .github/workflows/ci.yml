@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    name: test (${{ matrix.os }}${{ matrix.sanitize && ', asan+ubsan' || '' }})
+    name: test (${{ matrix.os }}${{ matrix.sanitize && ', asan+ubsan' || '' }}${{ matrix.meson_args && format(', {0}', matrix.suite) || '' }})
     strategy:
       fail-fast: false
       matrix:
@@ -18,6 +18,16 @@ jobs:
         # of faest-arch-opt's ISA-specific code paths are covered.
         os: [macos-latest, ubuntu-latest]
         sanitize: [false, true]
+        suite: [default]
+        include:
+          - os: ubuntu-latest
+            sanitize: false
+            suite: em128s
+            meson_args: -Dem128s=true
+          - os: macos-latest
+            sanitize: false
+            suite: em128s
+            meson_args: -Dem128s=true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +62,7 @@ jobs:
         run: >-
           meson setup build
           ${{ matrix.sanitize && '-Db_sanitize=address,undefined -Db_lundef=false' || '' }}
+          ${{ matrix.meson_args || '' }}
 
       - name: Build
         run: meson compile -C build

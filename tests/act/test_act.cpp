@@ -9,6 +9,9 @@
 
 #include "test.hpp"
 
+#include "hash.hpp"       // from faest-arch-opt
+#include "parameters.hpp" // from faest-arch-opt
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -133,127 +136,167 @@ Token spend_and_finalize(Token t, Credits d, Credits refund) {
 // by several spends, each spending the change token of the previous one. Verification of the stored
 // messages also catches changes that break compatibility with existing proofs.
 TEST(Act, KnownAnswers) {
-    std::ifstream in(std::string(VOLE_MOLE_TEST_DATA_DIR) + "/act/act_kat.txt");
-    ASSERT_TRUE(in.is_open()) << "can't open act/act_kat.txt";
-    size_t count = 0;
-    while (in >> std::ws && in.peek() != std::char_traits<char>::eof()) {
-        if (in.peek() == '#') {
-            std::string comment;
-            std::getline(in, comment);
-            continue;
-        }
-        SCOPED_TRACE("known answer " + std::to_string(count));
-        Seed issue_seed;
-        Context ctx_iss;
-        Credits t_init;
-        uov::SecretKeyBytes issuer_sk;
-        Nullifier nf;
-        Opening r;
-        Commitment commitment;
-        std::array<uint8_t, act::detail::ISSUE_WITNESS_BYTES> issue_witness;
-        IssueRequest request;
-        IssueResponse response;
-        size_t spend_count;
-        ASSERT_TRUE(read_kat_field(in, "issue_seed", issue_seed));
-        ASSERT_TRUE(read_kat_field(in, "ctx_iss", ctx_iss));
-        ASSERT_TRUE(read_kat_number(in, "t_init", t_init));
-        ASSERT_TRUE(read_kat_field(in, "issuer_sk", issuer_sk));
-        ASSERT_TRUE(read_kat_field(in, "nf", nf));
-        ASSERT_TRUE(read_kat_field(in, "r", r));
-        ASSERT_TRUE(read_kat_field(in, "commitment", commitment));
-        ASSERT_TRUE(read_kat_field(in, "issue_witness", issue_witness));
-        ASSERT_TRUE(read_kat_field(in, "issue_request", request));
-        ASSERT_TRUE(read_kat_field(in, "issue_response", response));
-        ASSERT_TRUE(read_kat_number(in, "spend_count", spend_count));
-        ASSERT_GE(spend_count, 1u);
-        const UovKeyPair kp(uov::SecretKey{issuer_sk});
+    if constexpr (!EM128S) {
+        std::ifstream in(std::string(VOLE_MOLE_TEST_DATA_DIR) + "/act/act_kat.txt");
+        ASSERT_TRUE(in.is_open()) << "can't open act/act_kat.txt";
+        size_t count = 0;
+        while (in >> std::ws && in.peek() != std::char_traits<char>::eof()) {
+            if (in.peek() == '#') {
+                std::string comment;
+                std::getline(in, comment);
+                continue;
+            }
+            SCOPED_TRACE("known answer " + std::to_string(count));
+            Seed issue_seed;
+            Context ctx_iss;
+            Credits t_init;
+            uov::SecretKeyBytes issuer_sk;
+            Nullifier nf;
+            Opening r;
+            Commitment commitment;
+            std::array<uint8_t, act::detail::ISSUE_WITNESS_BYTES> issue_witness;
+            IssueRequest request;
+            IssueResponse response;
+            size_t spend_count;
+            ASSERT_TRUE(read_kat_field(in, "issue_seed", issue_seed));
+            ASSERT_TRUE(read_kat_field(in, "ctx_iss", ctx_iss));
+            ASSERT_TRUE(read_kat_number(in, "t_init", t_init));
+            ASSERT_TRUE(read_kat_field(in, "issuer_sk", issuer_sk));
+            ASSERT_TRUE(read_kat_field(in, "nf", nf));
+            ASSERT_TRUE(read_kat_field(in, "r", r));
+            ASSERT_TRUE(read_kat_field(in, "commitment", commitment));
+            ASSERT_TRUE(read_kat_field(in, "issue_witness", issue_witness));
+            ASSERT_TRUE(read_kat_field(in, "issue_request", request));
+            ASSERT_TRUE(read_kat_field(in, "issue_response", response));
+            ASSERT_TRUE(read_kat_number(in, "spend_count", spend_count));
+            ASSERT_GE(spend_count, 1u);
+            const UovKeyPair kp(uov::SecretKey{issuer_sk});
 
-        // Issuance.
-        auto res = issue_request_with_seed(t_init, ctx_iss, issue_seed);
-        EXPECT_EQ(TokenAccess::nf(res.pending_token), nf);
-        EXPECT_EQ(TokenAccess::r(res.pending_token), r);
-        EXPECT_EQ(act::detail::encode_issue_witness(nf, ctx_iss, t_init, r), issue_witness);
-        EXPECT_EQ(commit(nf, ctx_iss, t_init, r), commitment);
-        EXPECT_EQ(to_hex(commitment), to_hex(std::span(request).first<COMMITMENT_BYTES>()));
-        EXPECT_TRUE(std::ranges::equal(res.request, request)) << "issue request bytes differ";
+            // Issuance.
+            auto res = issue_request_with_seed(t_init, ctx_iss, issue_seed);
+            EXPECT_EQ(TokenAccess::nf(res.pending_token), nf);
+            EXPECT_EQ(TokenAccess::r(res.pending_token), r);
+            EXPECT_EQ(act::detail::encode_issue_witness(nf, ctx_iss, t_init, r), issue_witness);
+            EXPECT_EQ(commit(nf, ctx_iss, t_init, r), commitment);
+            EXPECT_EQ(to_hex(commitment), to_hex(std::span(request).first<COMMITMENT_BYTES>()));
+            EXPECT_TRUE(std::ranges::equal(res.request, request)) << "issue request bytes differ";
 
-        const auto generated_response = issue_response(kp.sk, res.request, t_init, ctx_iss);
-        ASSERT_TRUE(generated_response.has_value());
-        EXPECT_EQ(*generated_response, response);
-        // Verify the stored issuance proof independently of the regenerated request.
-        const auto stored_response = issue_response(kp.sk, request, t_init, ctx_iss);
-        ASSERT_TRUE(stored_response.has_value());
-        EXPECT_EQ(*stored_response, response);
-        EXPECT_EQ(kp.pk.eval(response), tag(commitment, 0));
+            const auto generated_response = issue_response(kp.sk, res.request, t_init, ctx_iss);
+            ASSERT_TRUE(generated_response.has_value());
+            EXPECT_EQ(*generated_response, response);
+            // Verify the stored issuance proof independently of the regenerated request.
+            const auto stored_response = issue_response(kp.sk, request, t_init, ctx_iss);
+            ASSERT_TRUE(stored_response.has_value());
+            EXPECT_EQ(*stored_response, response);
+            EXPECT_EQ(kp.pk.eval(response), tag(commitment, 0));
 
-        auto token = std::move(res.pending_token).finalize_issue(kp.pk, response);
-        ASSERT_TRUE(token.has_value());
-        EXPECT_EQ(token->credit(), t_init);
-        EXPECT_EQ(token->refund(), 0u);
-
-        // Spends.
-        for (size_t j = 0; j < spend_count; ++j) {
-            SCOPED_TRACE("spend " + std::to_string(j));
-            Seed spend_seed;
-            Credits d, refund, t_next;
-            Nullifier nf_next;
-            Opening r_next;
-            std::array<uint8_t, act::detail::SPEND_WITNESS_BYTES> spend_witness;
-            SpendRequest spend_req;
-            SpendResponse spend_resp;
-            ASSERT_TRUE(read_kat_field(in, "spend_seed", spend_seed));
-            ASSERT_TRUE(read_kat_number(in, "d", d));
-            ASSERT_TRUE(read_kat_number(in, "refund", refund));
-            ASSERT_TRUE(read_kat_field(in, "nf_next", nf_next));
-            ASSERT_TRUE(read_kat_number(in, "t_next", t_next));
-            ASSERT_TRUE(read_kat_field(in, "r_next", r_next));
-            ASSERT_TRUE(read_kat_field(in, "spend_witness", spend_witness));
-            ASSERT_TRUE(read_kat_field(in, "spend_request", spend_req));
-            ASSERT_TRUE(read_kat_field(in, "spend_response", spend_resp));
-
-            const Nullifier spent_nf = TokenAccess::nf(*token);
-            EXPECT_EQ(t_next, token->credit() + token->refund() - d);
-            const act::detail::SpendState st{spent_nf,
-                                             token->credit(),
-                                             TokenAccess::r(*token),
-                                             token->refund(),
-                                             TokenAccess::s(*token),
-                                             nf_next,
-                                             t_next,
-                                             r_next};
-            EXPECT_EQ(act::detail::encode_spend_witness(st, d, ctx_iss), spend_witness);
-
-            auto [pending, generated_req] =
-                spend_request_with_seed(std::move(*token), kp.pk, d, ctx_iss, spend_seed);
-            EXPECT_EQ(TokenAccess::nf(pending), nf_next);
-            EXPECT_EQ(TokenAccess::t(pending), t_next);
-            EXPECT_EQ(TokenAccess::r(pending), r_next);
-            EXPECT_TRUE(std::ranges::equal(generated_req, spend_req))
-                << "spend request bytes differ";
-            // The request is nf || d || c' || proof.
-            EXPECT_EQ(to_hex(std::span(spend_req).first<NF_BYTES>()), to_hex(spent_nf));
-            EXPECT_EQ(
-                to_hex(std::span(spend_req).subspan<NF_BYTES + CREDIT_BYTES, COMMITMENT_BYTES>()),
-                to_hex(commit(nf_next, ctx_iss, t_next, r_next)));
-
-            const auto generated = spend_response(kp.sk, generated_req, ctx_iss, refund);
-            ASSERT_TRUE(generated.has_value());
-            EXPECT_EQ(generated->response, spend_resp);
-            // Verify the stored spend proof even if regeneration changes its bytes.
-            const auto stored = spend_response(kp.sk, spend_req, ctx_iss, refund);
-            ASSERT_TRUE(stored.has_value());
-            EXPECT_EQ(stored->response, spend_resp);
-            EXPECT_EQ(stored->nf, spent_nf);
-            EXPECT_EQ(stored->d, d);
-
-            token = std::move(pending).finalize_spend(kp.pk, spend_resp);
+            auto token = std::move(res.pending_token).finalize_issue(kp.pk, response);
             ASSERT_TRUE(token.has_value());
-            EXPECT_EQ(token->credit(), t_next);
-            EXPECT_EQ(token->refund(), refund);
+            EXPECT_EQ(token->credit(), t_init);
+            EXPECT_EQ(token->refund(), 0u);
+
+            // Spends.
+            for (size_t j = 0; j < spend_count; ++j) {
+                SCOPED_TRACE("spend " + std::to_string(j));
+                Seed spend_seed;
+                Credits d, refund, t_next;
+                Nullifier nf_next;
+                Opening r_next;
+                std::array<uint8_t, act::detail::SPEND_WITNESS_BYTES> spend_witness;
+                SpendRequest spend_req;
+                SpendResponse spend_resp;
+                ASSERT_TRUE(read_kat_field(in, "spend_seed", spend_seed));
+                ASSERT_TRUE(read_kat_number(in, "d", d));
+                ASSERT_TRUE(read_kat_number(in, "refund", refund));
+                ASSERT_TRUE(read_kat_field(in, "nf_next", nf_next));
+                ASSERT_TRUE(read_kat_number(in, "t_next", t_next));
+                ASSERT_TRUE(read_kat_field(in, "r_next", r_next));
+                ASSERT_TRUE(read_kat_field(in, "spend_witness", spend_witness));
+                ASSERT_TRUE(read_kat_field(in, "spend_request", spend_req));
+                ASSERT_TRUE(read_kat_field(in, "spend_response", spend_resp));
+
+                const Nullifier spent_nf = TokenAccess::nf(*token);
+                EXPECT_EQ(t_next, token->credit() + token->refund() - d);
+                const act::detail::SpendState st{spent_nf,
+                                                 token->credit(),
+                                                 TokenAccess::r(*token),
+                                                 token->refund(),
+                                                 TokenAccess::s(*token),
+                                                 nf_next,
+                                                 t_next,
+                                                 r_next};
+                EXPECT_EQ(act::detail::encode_spend_witness(st, d, ctx_iss), spend_witness);
+
+                auto [pending, generated_req] =
+                    spend_request_with_seed(std::move(*token), kp.pk, d, ctx_iss, spend_seed);
+                EXPECT_EQ(TokenAccess::nf(pending), nf_next);
+                EXPECT_EQ(TokenAccess::t(pending), t_next);
+                EXPECT_EQ(TokenAccess::r(pending), r_next);
+                EXPECT_TRUE(std::ranges::equal(generated_req, spend_req))
+                    << "spend request bytes differ";
+                // The request is nf || d || c' || proof.
+                EXPECT_EQ(to_hex(std::span(spend_req).first<NF_BYTES>()), to_hex(spent_nf));
+                EXPECT_EQ(
+                    to_hex(
+                        std::span(spend_req).subspan<NF_BYTES + CREDIT_BYTES, COMMITMENT_BYTES>()),
+                    to_hex(commit(nf_next, ctx_iss, t_next, r_next)));
+
+                const auto generated = spend_response(kp.sk, generated_req, ctx_iss, refund);
+                ASSERT_TRUE(generated.has_value());
+                EXPECT_EQ(generated->response, spend_resp);
+                // Verify the stored spend proof even if regeneration changes its bytes.
+                const auto stored = spend_response(kp.sk, spend_req, ctx_iss, refund);
+                ASSERT_TRUE(stored.has_value());
+                EXPECT_EQ(stored->response, spend_resp);
+                EXPECT_EQ(stored->nf, spent_nf);
+                EXPECT_EQ(stored->d, d);
+
+                token = std::move(pending).finalize_spend(kp.pk, spend_resp);
+                ASSERT_TRUE(token.has_value());
+                EXPECT_EQ(token->credit(), t_next);
+                EXPECT_EQ(token->refund(), refund);
+            }
+            ++count;
         }
-        ++count;
+        EXPECT_EQ(count, 3u);
+    } else {
+        // Pinned deterministic transcript KAT for the non-default EM-128s suite.
+        const auto shake128_hex = [](std::span<const uint8_t> data) {
+            std::array<uint8_t, 32> digest{};
+            faest::hash_state hs;
+            hs.init(faest::secpar::s128);
+            hs.update(data);
+            hs.finalize(digest);
+            return to_hex(digest);
+        };
+        const auto& [pk, sk] = uov_key_pair();
+        auto res1 = issue_request_with_seed(T_INIT, CTX_ISS, SEED);
+        auto res2 = issue_request_with_seed(T_INIT, CTX_ISS, SEED);
+        EXPECT_TRUE(std::ranges::equal(res1.request, res2.request));
+        EXPECT_EQ(shake128_hex(res1.request),
+                  "bca6dbf50d0f46ab54d0650fcfb0cb545a8d6b25fe826989fe7ea1936ee435f8");
+        const auto issue_resp = issue_response(sk, res1.request, T_INIT, CTX_ISS);
+        ASSERT_TRUE(issue_resp.has_value());
+        auto tok = std::move(res1.pending_token).finalize_issue(pk, *issue_resp);
+        ASSERT_TRUE(tok.has_value());
+
+        const auto spent_nf = TokenAccess::nf(*tok);
+        auto [pending_sp1, sp_req1] =
+            spend_request_with_seed(copy(*tok), pk, D, CTX_ISS, SPEND_SEED);
+        auto [pending_sp2, sp_req2] =
+            spend_request_with_seed(std::move(*tok), pk, D, CTX_ISS, SPEND_SEED);
+        EXPECT_TRUE(std::ranges::equal(sp_req1, sp_req2));
+        EXPECT_EQ(shake128_hex(sp_req1),
+                  "bf8758bcc75637557379357e04b7afcc7881e716f9b9b6c87e1c0c23cddfc554");
+        const auto sp_resp = spend_response(sk, sp_req1, CTX_ISS, 3);
+        ASSERT_TRUE(sp_resp.has_value());
+        EXPECT_EQ(sp_resp->nf, spent_nf);
+        EXPECT_EQ(sp_resp->d, D);
+        auto tok2 = std::move(pending_sp1).finalize_spend(pk, sp_resp->response);
+        ASSERT_TRUE(tok2.has_value());
+        EXPECT_EQ(tok2->credit(), T_INIT - D);
+        EXPECT_EQ(tok2->refund(), 3u);
     }
-    EXPECT_EQ(count, 3u);
 }
 
 // Issuance
@@ -291,9 +334,15 @@ TEST(IssueRequest, IsDeterministicGivenSeed) {
 //   hashlib.shake_128(b"rata" + bytes([0]) + b"s0" + bytes(range(0x50, 0x70))).digest(40)
 TEST(IssueRequest, SeedExpansion) {
     const auto res = make_request();
-    EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
-              "8eea0a9ddefda10aa0cf801dbc01dbe8492165eaebc44e20");
-    EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "8f96fd313dd712eb63273fa1c5a96662");
+    if constexpr (!EM128S) {
+        EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
+                  "8eea0a9ddefda10aa0cf801dbc01dbe8492165eaebc44e20");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "8f96fd313dd712eb63273fa1c5a96662");
+    } else {
+        EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
+                  "08fd68214b8ee7683ce01187bd4cba270738c501083b7a15");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "5f33cae1ef75ffa9f4eeca91f7f1824f");
+    }
 }
 
 TEST(IssueRequest, RejectsZeroInitialCredit) {
@@ -427,8 +476,15 @@ TEST(Spend, RequestCommitsToChange) {
 //   hashlib.shake_128(b"rata" + bytes([0]) + b"s1" + bytes(range(0x90, 0xb0))).digest(40)
 TEST(Spend, SeedExpansion) {
     const auto& pending = spend().pending_spend;
-    EXPECT_EQ(to_hex(TokenAccess::nf(pending)), "a76a1d19445904e37d2dc54f97fcaccbb4fc96467f9bb4ae");
-    EXPECT_EQ(to_hex(TokenAccess::r(pending)), "95d6311377d29c53952720fc0baf61a4");
+    if constexpr (!EM128S) {
+        EXPECT_EQ(to_hex(TokenAccess::nf(pending)),
+                  "a76a1d19445904e37d2dc54f97fcaccbb4fc96467f9bb4ae");
+        EXPECT_EQ(to_hex(TokenAccess::r(pending)), "95d6311377d29c53952720fc0baf61a4");
+    } else {
+        EXPECT_EQ(to_hex(TokenAccess::nf(pending)),
+                  "29c795544933d7052d3df47129f66b4e8f1c750626b400b3");
+        EXPECT_EQ(to_hex(TokenAccess::r(pending)), "b3b5c953b75b01955575dea567ce9a0a");
+    }
 }
 
 TEST(Spend, IsDeterministicGivenSeed) {

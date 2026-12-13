@@ -9,6 +9,7 @@
 
 #include "block.hpp"       // from faest-arch-opt
 #include "hash.hpp"        // from faest-arch-opt
+#include "parameters.hpp"  // from faest-arch-opt
 #include "util.hpp"        // from faest-arch-opt
 #include "vector_com.inc"  // from faest-arch-opt
 #include "vole_commit.hpp" // from faest-arch-opt
@@ -323,4 +324,37 @@ TEST(Pomfrit, ProofLabelOffsetIsNotCorrectionPlusR) {
               to_hex(d_plus_r));
     // d has no entries for the label rows.
     static_assert(Proof::SIZE_CORRECTION == pomfrit::detail::REDEEM_WITNESS_BYTES);
+}
+
+// PomFRIT remains pinned to FAEST-EM-128f and matches its upstream KAT vector identically
+// regardless of VOLE-ACT/VOLE-IHAT suite configuration flags.
+TEST(Pomfrit, IsolatedFromSuiteConfigAndMatchesUpstreamKat) {
+    using EM128F = faest::v3::faest_em_128_f;
+    static_assert(std::is_same_v<RedeemParams::bavc_t, EM128F::bavc_t>);
+    static_assert(RedeemParams::tau_v == EM128F::tau_v);
+    static_assert(RedeemParams::delta_bits_v == EM128F::delta_bits_v);
+    static_assert(SIGNATURE_BYTES == 5643);
+
+    const auto& [pk, sk] = uov_key_pair();
+    auto [pending, req] = issue_request_with_seed(pk, MSG, SEED);
+    EXPECT_EQ(
+        to_hex(req),
+        "1eb59bb27dd94ca83cbe3e65ccc9b01d02f530ddd0b172833ce54b271dae00a007b4873e0252595aa9892"
+        "3812d");
+    const IssueResponse resp = issue_response(sk, req);
+    const auto sig = std::move(pending).finalize_issue(pk, resp);
+    ASSERT_TRUE(sig.has_value());
+    EXPECT_TRUE(verify(pk, MSG, *sig));
+
+    std::array<uint8_t, 32> digest{};
+    faest::hash_state hs;
+    hs.init(faest::secpar::s128);
+    hs.update(*sig);
+    hs.finalize(digest);
+    EXPECT_EQ(to_hex(digest), "1814c344af2ce71480ab21cc22448db631bce4b94ff9d13ba50bf9690341ec37");
+    EXPECT_EQ(to_hex(std::span<const uint8_t>(*sig).first(32)),
+              "8b9f0af7fa854ed8efa2cdc38f8e36d698ff457980a840013daf58bdd3fcfe79");
+    EXPECT_EQ(to_hex(std::span<const uint8_t>(*sig).last(64)),
+              "0c22b720350abc64e4d59ca757b82e3493ad67eb468164e4b1e3432a0d7019e5"
+              "9e905c8403280c933756af413e0699c62cabac22672a897ddc0f47a157900da8");
 }

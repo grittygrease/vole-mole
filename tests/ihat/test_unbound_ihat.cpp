@@ -11,7 +11,9 @@
 
 #include "test.hpp"
 
-#include "faest_sig.hpp" // from faest-arch-opt
+#include "faest_sig.hpp"  // from faest-arch-opt
+#include "hash.hpp"       // from faest-arch-opt
+#include "parameters.hpp" // from faest-arch-opt
 
 #include <gtest/gtest.h>
 
@@ -69,114 +71,153 @@ bool verifies(const UnboundIssueRequest& request, const Context& ctx_iss) {
 // redemption of the same token for several redemption contexts. Verification of the stored
 // messages also catches changes that break compatibility with existing proofs.
 TEST(IhatUnbound, KnownAnswers) {
-    std::ifstream in(std::string(VOLE_MOLE_TEST_DATA_DIR) + "/ihat/unbound_ihat_kat.txt");
-    ASSERT_TRUE(in.is_open()) << "can't open ihat/unbound_ihat_kat.txt";
-    size_t count = 0;
-    while (in >> std::ws && in.peek() != std::char_traits<char>::eof()) {
-        if (in.peek() == '#') {
-            std::string comment;
-            std::getline(in, comment);
-            continue;
+    if constexpr (!EM128S) {
+        std::ifstream in(std::string(VOLE_MOLE_TEST_DATA_DIR) + "/ihat/unbound_ihat_kat.txt");
+        ASSERT_TRUE(in.is_open()) << "can't open ihat/unbound_ihat_kat.txt";
+        size_t count = 0;
+        while (in >> std::ws && in.peek() != std::char_traits<char>::eof()) {
+            if (in.peek() == '#') {
+                std::string comment;
+                std::getline(in, comment);
+                continue;
+            }
+            SCOPED_TRACE("known answer " + std::to_string(count));
+            Seed issue_seed;
+            Context ctx_iss;
+            NfKey nf_key;
+            Opening r;
+            Commitment commitment;
+            std::array<uint8_t, ihat::detail::UNBOUND_ISSUE_WITNESS_BYTES> issue_witness;
+            UnboundIssueRequest request;
+            IssueResponse response;
+            size_t anchor_count, issuer, redemption_count;
+            ASSERT_TRUE(read_kat_field(in, "issue_seed", issue_seed));
+            ASSERT_TRUE(read_kat_field(in, "ctx_iss", ctx_iss));
+            ASSERT_TRUE(read_kat_number(in, "anchor_count", anchor_count));
+            ASSERT_GE(anchor_count, 1u);
+            ASSERT_LE(anchor_count, MAX_ANCHORS);
+            ASSERT_TRUE(read_kat_number(in, "issuer", issuer));
+            ASSERT_LT(issuer, anchor_count);
+            std::vector<UovKeyPair> key_pairs;
+            key_pairs.reserve(anchor_count);
+            for (size_t u = 0; u < anchor_count; ++u) {
+                uov::SecretKeyBytes sk;
+                ASSERT_TRUE(read_kat_field(in, "anchor_sk", sk));
+                key_pairs.emplace_back(uov::SecretKey{sk});
+            }
+            std::vector<AnchorRef> refs;
+            for (const auto& kp : key_pairs) {
+                refs.emplace_back(kp.pk);
+            }
+            const AnchorSet anchors(refs);
+            ASSERT_TRUE(read_kat_field(in, "nf_key", nf_key));
+            ASSERT_TRUE(read_kat_field(in, "r", r));
+            ASSERT_TRUE(read_kat_field(in, "commitment", commitment));
+            ASSERT_TRUE(read_kat_field(in, "issue_witness", issue_witness));
+            ASSERT_TRUE(read_kat_field(in, "issue_request", request));
+            ASSERT_TRUE(read_kat_field(in, "issue_response", response));
+
+            auto res = unbound_issue_request_with_seed(ctx_iss, issue_seed);
+            EXPECT_EQ(TokenAccess::nf_key(res.pending_token), nf_key);
+            EXPECT_EQ(TokenAccess::r(res.pending_token), r);
+            EXPECT_EQ(ihat::detail::encode_unbound_issue_witness(nf_key, ctx_iss, r),
+                      issue_witness);
+            EXPECT_EQ(unbound_commit(nf_key, ctx_iss, r), commitment);
+            EXPECT_EQ(to_hex(commitment), to_hex(std::span(request).first<uov::M>()));
+            EXPECT_TRUE(std::ranges::equal(res.request, request)) << "request bytes differ";
+
+            const auto generated_response =
+                unbound_issue_response(key_pairs[issuer].sk, res.request, ctx_iss);
+            ASSERT_TRUE(generated_response.has_value());
+            EXPECT_EQ(*generated_response, response);
+            // Verify the stored issuance proof independently of the regenerated request.
+            const auto stored_response =
+                unbound_issue_response(key_pairs[issuer].sk, request, ctx_iss);
+            ASSERT_TRUE(stored_response.has_value());
+            EXPECT_EQ(*stored_response, response);
+            EXPECT_EQ(key_pairs[issuer].pk.eval(response), commitment);
+
+            auto token =
+                std::move(res.pending_token).finalize_issue(key_pairs[issuer].pk, response);
+            ASSERT_TRUE(token.has_value());
+            EXPECT_EQ(TokenAccess::nf_key(*token), nf_key);
+            EXPECT_EQ(TokenAccess::r(*token), r);
+            EXPECT_EQ(TokenAccess::s(*token), response);
+
+            ASSERT_TRUE(read_kat_number(in, "redemption_count", redemption_count));
+            ASSERT_GE(redemption_count, 1u);
+            for (size_t j = 0; j < redemption_count; ++j) {
+                SCOPED_TRACE("redemption " + std::to_string(j));
+                Seed redeem_seed;
+                Context ctx_red;
+                ChallengeDigest challenge_digest;
+                Nullifier nf;
+                std::array<uint8_t, ihat::detail::UNBOUND_REDEEM_WITNESS_BYTES> redeem_witness;
+                UnboundRedeemRequest redeem_request;
+                ASSERT_TRUE(read_kat_field(in, "redeem_seed", redeem_seed));
+                ASSERT_TRUE(read_kat_field(in, "ctx_red", ctx_red));
+                ASSERT_TRUE(read_kat_field(in, "challenge_digest", challenge_digest));
+                ASSERT_TRUE(read_kat_field(in, "nf", nf));
+                ASSERT_TRUE(read_kat_field(in, "redeem_witness", redeem_witness));
+                ASSERT_TRUE(read_kat_field(in, "redeem_request", redeem_request));
+
+                EXPECT_EQ(derive(nf_key, ctx_red), nf);
+                EXPECT_EQ(ihat::detail::encode_unbound_redeem_witness(nf_key, ctx_iss, ctx_red, r,
+                                                                      response, issuer),
+                          redeem_witness);
+                const auto generated_redemption = unbound_redeem_request_with_seed(
+                    *token, anchors, ctx_iss, ctx_red, challenge_digest, redeem_seed);
+                EXPECT_TRUE(std::ranges::equal(generated_redemption, redeem_request))
+                    << "redemption request bytes differ";
+                EXPECT_EQ(to_hex(std::span(redeem_request).first<NF_BYTES>()), to_hex(nf));
+                const auto generated_nf = unbound_finalize_redeem(
+                    anchors, generated_redemption, ctx_iss, ctx_red, challenge_digest);
+                ASSERT_TRUE(generated_nf.has_value());
+                EXPECT_EQ(*generated_nf, nf);
+                // Verify the stored redemption proof even if regeneration changes its bytes.
+                const auto stored_nf = unbound_finalize_redeem(anchors, redeem_request, ctx_iss,
+                                                               ctx_red, challenge_digest);
+                ASSERT_TRUE(stored_nf.has_value());
+                EXPECT_EQ(*stored_nf, nf);
+            }
+            ++count;
         }
-        SCOPED_TRACE("known answer " + std::to_string(count));
-        Seed issue_seed;
-        Context ctx_iss;
-        NfKey nf_key;
-        Opening r;
-        Commitment commitment;
-        std::array<uint8_t, ihat::detail::UNBOUND_ISSUE_WITNESS_BYTES> issue_witness;
-        UnboundIssueRequest request;
-        IssueResponse response;
-        size_t anchor_count, issuer, redemption_count;
-        ASSERT_TRUE(read_kat_field(in, "issue_seed", issue_seed));
-        ASSERT_TRUE(read_kat_field(in, "ctx_iss", ctx_iss));
-        ASSERT_TRUE(read_kat_number(in, "anchor_count", anchor_count));
-        ASSERT_GE(anchor_count, 1u);
-        ASSERT_LE(anchor_count, MAX_ANCHORS);
-        ASSERT_TRUE(read_kat_number(in, "issuer", issuer));
-        ASSERT_LT(issuer, anchor_count);
-        std::vector<UovKeyPair> key_pairs;
-        key_pairs.reserve(anchor_count);
-        for (size_t u = 0; u < anchor_count; ++u) {
-            uov::SecretKeyBytes sk;
-            ASSERT_TRUE(read_kat_field(in, "anchor_sk", sk));
-            key_pairs.emplace_back(uov::SecretKey{sk});
-        }
-        std::vector<AnchorRef> refs;
-        for (const auto& kp : key_pairs) {
-            refs.emplace_back(kp.pk);
-        }
-        const AnchorSet anchors(refs);
-        ASSERT_TRUE(read_kat_field(in, "nf_key", nf_key));
-        ASSERT_TRUE(read_kat_field(in, "r", r));
-        ASSERT_TRUE(read_kat_field(in, "commitment", commitment));
-        ASSERT_TRUE(read_kat_field(in, "issue_witness", issue_witness));
-        ASSERT_TRUE(read_kat_field(in, "issue_request", request));
-        ASSERT_TRUE(read_kat_field(in, "issue_response", response));
+        EXPECT_EQ(count, 3u);
+    } else {
+        // Pinned deterministic transcript KAT for the non-default EM-128s suite.
+        const auto shake128_hex = [](std::span<const uint8_t> data) {
+            std::array<uint8_t, 32> digest{};
+            faest::hash_state hs;
+            hs.init(faest::secpar::s128);
+            hs.update(data);
+            hs.finalize(digest);
+            return to_hex(digest);
+        };
+        const auto& [pk, sk] = uov_key_pair();
+        const UovKeyPair other(uov::SecretKey{filled<uov::SECRET_KEY_BYTES>(0x61)});
+        const AnchorSet set{other.pk, pk};
+        auto res1 = unbound_issue_request_with_seed(CTX_ISS, SEED);
+        auto res2 = unbound_issue_request_with_seed(CTX_ISS, SEED);
+        EXPECT_TRUE(std::ranges::equal(res1.request, res2.request));
+        EXPECT_EQ(shake128_hex(res1.request),
+                  "5242f88f29c07b53d11d9ec999eeb0b00f38b4304e8184db95658d0935d593c5");
+        const auto resp = unbound_issue_response(sk, res1.request, CTX_ISS);
+        ASSERT_TRUE(resp.has_value());
+        auto tok = std::move(res1.pending_token).finalize_issue(pk, *resp);
+        ASSERT_TRUE(tok.has_value());
 
-        auto res = unbound_issue_request_with_seed(ctx_iss, issue_seed);
-        EXPECT_EQ(TokenAccess::nf_key(res.pending_token), nf_key);
-        EXPECT_EQ(TokenAccess::r(res.pending_token), r);
-        EXPECT_EQ(ihat::detail::encode_unbound_issue_witness(nf_key, ctx_iss, r), issue_witness);
-        EXPECT_EQ(unbound_commit(nf_key, ctx_iss, r), commitment);
-        EXPECT_EQ(to_hex(commitment), to_hex(std::span(request).first<uov::M>()));
-        EXPECT_TRUE(std::ranges::equal(res.request, request)) << "request bytes differ";
-
-        const auto generated_response =
-            unbound_issue_response(key_pairs[issuer].sk, res.request, ctx_iss);
-        ASSERT_TRUE(generated_response.has_value());
-        EXPECT_EQ(*generated_response, response);
-        // Verify the stored issuance proof independently of the regenerated request.
-        const auto stored_response = unbound_issue_response(key_pairs[issuer].sk, request, ctx_iss);
-        ASSERT_TRUE(stored_response.has_value());
-        EXPECT_EQ(*stored_response, response);
-        EXPECT_EQ(key_pairs[issuer].pk.eval(response), commitment);
-
-        auto token = std::move(res.pending_token).finalize_issue(key_pairs[issuer].pk, response);
-        ASSERT_TRUE(token.has_value());
-        EXPECT_EQ(TokenAccess::nf_key(*token), nf_key);
-        EXPECT_EQ(TokenAccess::r(*token), r);
-        EXPECT_EQ(TokenAccess::s(*token), response);
-
-        ASSERT_TRUE(read_kat_number(in, "redemption_count", redemption_count));
-        ASSERT_GE(redemption_count, 1u);
-        for (size_t j = 0; j < redemption_count; ++j) {
-            SCOPED_TRACE("redemption " + std::to_string(j));
-            Seed redeem_seed;
-            Context ctx_red;
-            ChallengeDigest challenge_digest;
-            Nullifier nf;
-            std::array<uint8_t, ihat::detail::UNBOUND_REDEEM_WITNESS_BYTES> redeem_witness;
-            UnboundRedeemRequest redeem_request;
-            ASSERT_TRUE(read_kat_field(in, "redeem_seed", redeem_seed));
-            ASSERT_TRUE(read_kat_field(in, "ctx_red", ctx_red));
-            ASSERT_TRUE(read_kat_field(in, "challenge_digest", challenge_digest));
-            ASSERT_TRUE(read_kat_field(in, "nf", nf));
-            ASSERT_TRUE(read_kat_field(in, "redeem_witness", redeem_witness));
-            ASSERT_TRUE(read_kat_field(in, "redeem_request", redeem_request));
-
-            EXPECT_EQ(derive(nf_key, ctx_red), nf);
-            EXPECT_EQ(ihat::detail::encode_unbound_redeem_witness(nf_key, ctx_iss, ctx_red, r,
-                                                                  response, issuer),
-                      redeem_witness);
-            const auto generated_redemption = unbound_redeem_request_with_seed(
-                *token, anchors, ctx_iss, ctx_red, challenge_digest, redeem_seed);
-            EXPECT_TRUE(std::ranges::equal(generated_redemption, redeem_request))
-                << "redemption request bytes differ";
-            EXPECT_EQ(to_hex(std::span(redeem_request).first<NF_BYTES>()), to_hex(nf));
-            const auto generated_nf = unbound_finalize_redeem(anchors, generated_redemption,
-                                                              ctx_iss, ctx_red, challenge_digest);
-            ASSERT_TRUE(generated_nf.has_value());
-            EXPECT_EQ(*generated_nf, nf);
-            // Verify the stored redemption proof even if regeneration changes its bytes.
-            const auto stored_nf = unbound_finalize_redeem(anchors, redeem_request, ctx_iss,
-                                                           ctx_red, challenge_digest);
-            ASSERT_TRUE(stored_nf.has_value());
-            EXPECT_EQ(*stored_nf, nf);
-        }
-        ++count;
+        const Seed redeem_seed = filled<SEED_BYTES>(0x90);
+        const auto red1 = unbound_redeem_request_with_seed(*tok, set, CTX_ISS, CTX_RED,
+                                                           CHALLENGE_DIGEST, redeem_seed);
+        const auto red2 = unbound_redeem_request_with_seed(*tok, set, CTX_ISS, CTX_RED,
+                                                           CHALLENGE_DIGEST, redeem_seed);
+        EXPECT_TRUE(std::ranges::equal(red1, red2));
+        EXPECT_EQ(shake128_hex(red1),
+                  "5160906ae2f62e39230a7013b3edb3f20c842859fd9968c1cc62585e6a6b317c");
+        const auto nf = unbound_finalize_redeem(set, red1, CTX_ISS, CTX_RED, CHALLENGE_DIGEST);
+        ASSERT_TRUE(nf.has_value());
+        EXPECT_EQ(*nf, derive(TokenAccess::nf_key(*tok), CTX_RED));
     }
-    EXPECT_EQ(count, 3u);
 }
 
 TEST(UnboundIssueRequest, Verifies) {
@@ -219,8 +260,15 @@ TEST(UnboundIssueRequest, IsDeterministicGivenSeed) {
 //   hashlib.shake_128(b"mous" + bytes([1]) + b"s0" + bytes(range(0x50, 0x70))).digest(32)
 TEST(UnboundIssueRequest, SeedExpansion) {
     const auto res = make_request(); // with SEED = 0x50, 0x51, ..., 0x6f
-    EXPECT_EQ(to_hex(TokenAccess::nf_key(res.pending_token)), "c69776951efe0050355e7d494d51e877");
-    EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "58762a3c0165aa296da5cd5708c18a38");
+    if constexpr (!EM128S) {
+        EXPECT_EQ(to_hex(TokenAccess::nf_key(res.pending_token)),
+                  "c69776951efe0050355e7d494d51e877");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "58762a3c0165aa296da5cd5708c18a38");
+    } else {
+        EXPECT_EQ(to_hex(TokenAccess::nf_key(res.pending_token)),
+                  "bac9d49ffa24246043bd543dfbd5d447");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "68c869fa9c7dfa15c39f1e01b6290ba8");
+    }
 }
 
 TEST(UnboundIssueRequest, RejectWrongCtxIss) {

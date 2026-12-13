@@ -4,3 +4,5 @@ option('benchmarks', type : 'boolean', value : true,
   description : 'Build the benchmarks (requires Google Benchmark)')
 option('examples', type : 'boolean', value : true,
   description : 'Build the examples')
+option('em128s', type : 'boolean', value : false,
+  description : 'Use FAEST-EM-128s instead of FAEST-EM-128f for VOLE-ACT and VOLE-IHAT')

@@ -128,7 +128,7 @@ struct faest::OWF_CONSTANTS<faest::secpar::s128, vole_mole::ihat::detail::OWF_IH
 namespace vole_mole::ihat::detail {
 
 using IssueParams = VoleithParams<OWF_IHAT_ISSUE>;
-static_assert(is_em128f_variant<IssueParams>());
+static_assert(is_em128_variant<IssueParams>());
 static_assert(WIT_OFF_R == 0 && R_BYTES >= IssueParams::secpar_bytes);
 
 struct IssueRelation {

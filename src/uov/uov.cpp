@@ -2,6 +2,7 @@
 
 #include "vole_mole/random.hpp"
 
+#include "ct.hpp"
 #include "uov/public_key.hpp"
 
 #include "hash.hpp"       // from faest-arch-opt
@@ -14,12 +15,14 @@ extern "C" {
 #include "randomness.h" // from faest-arch-opt
 }
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <utility>
 
 // pqov normally implements randombytes() with OpenSSL. We build it without OpenSSL, in which case
 // the application must provide it.
@@ -55,16 +58,36 @@ struct PublicKey::Impl {
 SecretKey::SecretKey(const SecretKeyBytes& bytes) : impl_(std::make_unique<Impl>()) {
     cpk_t cpk;
     if (generate_keypair_pkc(&cpk, &impl_->sk, bytes.data()) != 0) {
+        vole_mole::detail::secure_zero(&impl_->sk, sizeof(impl_->sk));
         throw std::runtime_error("UOV key generation failed");
     }
-    // Copy rather than cast; see PublicKey::PublicKey().
-    std::memcpy(impl_->public_key.data(), &cpk, sizeof(cpk));
-    impl_->expanded_public_key = std::make_unique<PublicKey>(impl_->public_key);
+    try {
+        // Copy rather than cast; see PublicKey::PublicKey().
+        std::memcpy(impl_->public_key.data(), &cpk, sizeof(cpk));
+        impl_->expanded_public_key = std::make_unique<PublicKey>(impl_->public_key);
+    } catch (...) {
+        vole_mole::detail::secure_zero(&impl_->sk, sizeof(impl_->sk));
+        throw;
+    }
 }
 
 SecretKey::SecretKey(SecretKey&&) noexcept = default;
-SecretKey& SecretKey::operator=(SecretKey&&) noexcept = default;
-SecretKey::~SecretKey() = default;
+
+SecretKey& SecretKey::operator=(SecretKey&& other) noexcept {
+    if (this != &other) {
+        if (impl_) {
+            vole_mole::detail::secure_zero(&impl_->sk, sizeof(impl_->sk));
+        }
+        impl_ = std::move(other.impl_);
+    }
+    return *this;
+}
+
+SecretKey::~SecretKey() {
+    if (impl_) {
+        vole_mole::detail::secure_zero(&impl_->sk, sizeof(impl_->sk));
+    }
+}
 
 const PublicKeyBytes& SecretKey::public_key_bytes() const { return impl_->public_key; }
 

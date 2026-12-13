@@ -148,6 +148,8 @@ Commitment detail::commit(const Nullifier& nf, const Context& ctx_iss, const Con
     return t;
 }
 
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
 struct PendingToken::Impl {
     Nullifier nf;
     Opening r;
@@ -161,8 +163,13 @@ PendingToken::PendingToken(PendingToken&&) noexcept = default;
 PendingToken& PendingToken::operator=(PendingToken&&) noexcept = default;
 PendingToken::~PendingToken() = default;
 
-IssueRequestResult detail::issue_request_with_seed(const Context& ctx_iss, const Context& ctx_red,
-                                                   const Seed& seed) {
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
+
+namespace detail {
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
+IssueRequestResult issue_request_with_seed(const Context& ctx_iss, const Context& ctx_red,
+                                           const Seed& seed) {
     const IssueRandomness rand = expand_issue_seed(seed);
 
     const Commitment t = commit(rand.nf, ctx_iss, ctx_red, rand.r);
@@ -172,6 +179,11 @@ IssueRequestResult detail::issue_request_with_seed(const Context& ctx_iss, const
                         rand.r, rand.rho);
     return {TokenAccess::make_pending_token(rand.nf, rand.r, ctx_iss, ctx_red, t), request};
 }
+
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
+} // namespace detail
+
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
 
 IssueRequestResult issue_request(const Context& ctx_iss, const Context& ctx_red) {
     return detail::issue_request_with_seed(ctx_iss, ctx_red, random_bytes<SEED_BYTES>());
@@ -234,10 +246,14 @@ std::optional<Token> PendingToken::finalize_issue(const uov::PublicKey& pk,
     return Token(std::make_unique<Token::Impl>(Token::Impl{impl->nf, impl->r, response}));
 }
 
-RedeemRequest detail::redeem_request_with_seed(Token&& token, const AnchorSet& anchors,
-                                               const Context& ctx_iss, const Context& ctx_red,
-                                               const ChallengeDigest& challenge_digest,
-                                               const Seed& seed) {
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
+
+namespace detail {
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
+RedeemRequest redeem_request_with_seed(Token&& token, const AnchorSet& anchors,
+                                       const Context& ctx_iss, const Context& ctx_red,
+                                       const ChallengeDigest& challenge_digest, const Seed& seed) {
     const Nullifier& nf = TokenAccess::nf(token); // throws if the token was moved from
     const Opening& r = TokenAccess::r(token);
     const uov::Preimage& s = TokenAccess::s(token);
@@ -255,6 +271,11 @@ RedeemRequest detail::redeem_request_with_seed(Token&& token, const AnchorSet& a
     return request;
 }
 
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
+} // namespace detail
+
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
 RedeemRequest Token::redeem_request(const AnchorSet& anchors, const Context& ctx_iss,
                                     const Context& ctx_red,
                                     const ChallengeDigest& challenge_digest) && {
@@ -264,6 +285,8 @@ RedeemRequest Token::redeem_request(const AnchorSet& anchors, const Context& ctx
     return detail::redeem_request_with_seed(std::move(*this), anchors, ctx_iss, ctx_red,
                                             challenge_digest, random_bytes<SEED_BYTES>());
 }
+
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
 
 Token detail::TokenAccess::make_token(const Nullifier& nf, const Opening& r,
                                       const uov::Preimage& s) {
@@ -310,6 +333,8 @@ const Nullifier& detail::TokenAccess::nf(const Token& token) { return checked(to
 const Opening& detail::TokenAccess::r(const Token& token) { return checked(token).impl_->r; }
 const uov::Preimage& detail::TokenAccess::s(const Token& token) { return checked(token).impl_->s; }
 
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
 std::optional<Nullifier> finalize_redeem(const AnchorSet& anchors, const RedeemRequest& request,
                                          const Context& ctx_iss, const Context& ctx_red,
                                          const ChallengeDigest& challenge_digest) {
@@ -322,6 +347,8 @@ std::optional<Nullifier> finalize_redeem(const AnchorSet& anchors, const RedeemR
     }
     return nf;
 }
+
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
 
 Commitment detail::unbound_commit(const NfKey& nf_key, const Context& ctx_iss, const Opening& r) {
     const Kp800State out = keccak_p800(detail::encode_unbound_com_state(nf_key, ctx_iss, r));
@@ -339,6 +366,8 @@ Nullifier detail::derive(const NfKey& nf_key, const Context& ctx_red) {
     return nf;
 }
 
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
 struct PendingUnboundToken::Impl {
     NfKey nf_key;
     Opening r;
@@ -350,8 +379,13 @@ PendingUnboundToken::PendingUnboundToken(PendingUnboundToken&&) noexcept = defau
 PendingUnboundToken& PendingUnboundToken::operator=(PendingUnboundToken&&) noexcept = default;
 PendingUnboundToken::~PendingUnboundToken() = default;
 
-UnboundIssueRequestResult detail::unbound_issue_request_with_seed(const Context& ctx_iss,
-                                                                  const Seed& seed) {
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
+
+namespace detail {
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
+UnboundIssueRequestResult unbound_issue_request_with_seed(const Context& ctx_iss,
+                                                          const Seed& seed) {
     const UnboundIssueRandomness rand = expand_unbound_issue_seed(seed);
 
     const Commitment t = unbound_commit(rand.nf_key, ctx_iss, rand.r);
@@ -361,6 +395,11 @@ UnboundIssueRequestResult detail::unbound_issue_request_with_seed(const Context&
                                 rand.nf_key, ctx_iss, rand.r, rand.rho);
     return {TokenAccess::make_pending_unbound_token(rand.nf_key, rand.r, t), request};
 }
+
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
+} // namespace detail
+
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
 
 UnboundIssueRequestResult unbound_issue_request(const Context& ctx_iss) {
     return detail::unbound_issue_request_with_seed(ctx_iss, random_bytes<SEED_BYTES>());
@@ -405,9 +444,15 @@ std::optional<UnboundToken> PendingUnboundToken::finalize_issue(const uov::Publi
         std::make_unique<UnboundToken::Impl>(UnboundToken::Impl{impl->nf_key, impl->r, response}));
 }
 
-UnboundRedeemRequest detail::unbound_redeem_request_with_seed(
-    const UnboundToken& token, const AnchorSet& anchors, const Context& ctx_iss,
-    const Context& ctx_red, const ChallengeDigest& challenge_digest, const Seed& seed) {
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
+
+namespace detail {
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
+UnboundRedeemRequest
+unbound_redeem_request_with_seed(const UnboundToken& token, const AnchorSet& anchors,
+                                 const Context& ctx_iss, const Context& ctx_red,
+                                 const ChallengeDigest& challenge_digest, const Seed& seed) {
     const NfKey& nf_key = TokenAccess::nf_key(token); // throws if the token was moved from
     const Opening& r = TokenAccess::r(token);
     const uov::Preimage& s = TokenAccess::s(token);
@@ -424,6 +469,11 @@ UnboundRedeemRequest detail::unbound_redeem_request_with_seed(
     return request;
 }
 
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
+} // namespace detail
+
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
 UnboundRedeemRequest UnboundToken::redeem_request(const AnchorSet& anchors, const Context& ctx_iss,
                                                   const Context& ctx_red,
                                                   const ChallengeDigest& challenge_digest) const {
@@ -433,6 +483,8 @@ UnboundRedeemRequest UnboundToken::redeem_request(const AnchorSet& anchors, cons
     return detail::unbound_redeem_request_with_seed(*this, anchors, ctx_iss, ctx_red,
                                                     challenge_digest, random_bytes<SEED_BYTES>());
 }
+
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
 
 UnboundToken detail::TokenAccess::make_unbound_token(const NfKey& nf_key, const Opening& r,
                                                      const uov::Preimage& s) {
@@ -484,6 +536,8 @@ const Opening& detail::TokenAccess::r(const PendingUnboundToken& pending_token) 
     return checked(pending_token).impl_->r;
 }
 
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
 std::optional<Nullifier> unbound_finalize_redeem(const AnchorSet& anchors,
                                                  const UnboundRedeemRequest& request,
                                                  const Context& ctx_iss, const Context& ctx_red,
@@ -498,5 +552,7 @@ std::optional<Nullifier> unbound_finalize_redeem(const AnchorSet& anchors,
     }
     return nf;
 }
+
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
 
 } // namespace vole_mole::ihat

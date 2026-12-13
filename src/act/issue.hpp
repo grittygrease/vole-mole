@@ -115,23 +115,29 @@ struct faest::OWF_CONSTANTS<faest::secpar::s128, vole_mole::act::detail::OWF_ACT
 
 namespace vole_mole::act::detail {
 
-// Same as faest::v3::faest_em_128_f, except for the OWF.
-using IssueParams =
+// Same as faest::v3::faest_em_128_f or faest::v3::faest_em_128_s, except for the OWF.
+using IssueParamsEm128f =
     faest::parameter_set<faest::secpar::s128, /* TAU */ 17, OWF_ACT_ISSUE, faest::prg::aes_ctr,
                          faest::prg::aes_ctr, faest::leaf_hash::aes_ctr,
                          /* W_GRIND */ 8, {faest::bavc::one_tree, /* T_OPEN */ 105},
                          /* CRT_VOLE_MASKS */ true, /* HASH_INPUTS_V3 */ true>;
+using IssueParamsEm128s =
+    faest::parameter_set<faest::secpar::s128, /* TAU */ 11, OWF_ACT_ISSUE, faest::prg::aes_ctr,
+                         faest::prg::aes_ctr, faest::leaf_hash::aes_ctr,
+                         /* W_GRIND */ 7, {faest::bavc::one_tree, /* T_OPEN */ 103},
+                         /* CRT_VOLE_MASKS */ true, /* HASH_INPUTS_V3 */ true>;
+using IssueParams = std::conditional_t<EM128S, IssueParamsEm128s, IssueParamsEm128f>;
 
 namespace check {
-using EM128F = faest::v3::faest_em_128_f;
-static_assert(std::is_same_v<IssueParams::bavc_t, EM128F::bavc_t>);
-static_assert(IssueParams::tau_v == EM128F::tau_v);
-static_assert(IssueParams::delta_bits_v == EM128F::delta_bits_v);
-static_assert(IssueParams::vole_prg_v == EM128F::vole_prg_v);
-static_assert(IssueParams::leaf_hash_v == EM128F::leaf_hash_v);
-static_assert(IssueParams::use_crt_vole_masks == EM128F::use_crt_vole_masks);
-static_assert(IssueParams::use_v3_hash_inputs == EM128F::use_v3_hash_inputs);
-static_assert(IssueParams::use_grinding == EM128F::use_grinding);
+using EM128_BASE = std::conditional_t<EM128S, faest::v3::faest_em_128_s, faest::v3::faest_em_128_f>;
+static_assert(std::is_same_v<IssueParams::bavc_t, EM128_BASE::bavc_t>);
+static_assert(IssueParams::tau_v == EM128_BASE::tau_v);
+static_assert(IssueParams::delta_bits_v == EM128_BASE::delta_bits_v);
+static_assert(IssueParams::vole_prg_v == EM128_BASE::vole_prg_v);
+static_assert(IssueParams::leaf_hash_v == EM128_BASE::leaf_hash_v);
+static_assert(IssueParams::use_crt_vole_masks == EM128_BASE::use_crt_vole_masks);
+static_assert(IssueParams::use_v3_hash_inputs == EM128_BASE::use_v3_hash_inputs);
+static_assert(IssueParams::use_grinding == EM128_BASE::use_grinding);
 static_assert(IssueParams::CONSTS::REUSE_CRT_WITNESS);
 static_assert(IssueParams::CONSTS::CRT_LABEL_ROW_OFFSET == 0);
 static_assert(ISSUE_WIT_OFF_R == 0 && R_BYTES >= IssueParams::secpar_bytes);

@@ -103,7 +103,7 @@ struct faest::OWF_CONSTANTS<faest::secpar::s128, vole_mole::ihat::detail::OWF_UN
 namespace vole_mole::ihat::detail {
 
 using UnboundIssueParams = VoleithParams<OWF_UNBOUND_IHAT_ISSUE>;
-static_assert(is_em128f_variant<UnboundIssueParams>());
+static_assert(is_em128_variant<UnboundIssueParams>());
 static_assert(UNBOUND_ISSUE_WIT_OFF_R == 0 && R_BYTES >= UnboundIssueParams::secpar_bytes);
 
 struct UnboundIssueRelation {

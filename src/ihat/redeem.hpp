@@ -130,7 +130,7 @@ struct faest::OWF_CONSTANTS<faest::secpar::s128, vole_mole::ihat::detail::OWF_IH
 namespace vole_mole::ihat::detail {
 
 using RedeemParams = VoleithParams<OWF_IHAT_REDEEM>;
-static_assert(is_em128f_variant<RedeemParams>());
+static_assert(is_em128_variant<RedeemParams>());
 static_assert(REDEEM_WIT_OFF_R == 0 && R_BYTES >= RedeemParams::secpar_bytes);
 
 struct RedeemRelation {

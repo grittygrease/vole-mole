@@ -108,6 +108,8 @@ uov::Target detail::tag(const Commitment& c, Credits x) {
 
 // Token
 
+inline namespace VOLE_MOLE_ACT_ABI_NAMESPACE {
+
 struct Token::Impl {
     Nullifier nf;
     Credits t;
@@ -149,8 +151,13 @@ PendingToken::PendingToken(PendingToken&&) noexcept = default;
 PendingToken& PendingToken::operator=(PendingToken&&) noexcept = default;
 PendingToken::~PendingToken() = default;
 
-IssueRequestResult detail::issue_request_with_seed(Credits t_init, const Context& ctx_iss,
-                                                   const Seed& seed) {
+} // namespace VOLE_MOLE_ACT_ABI_NAMESPACE
+
+namespace detail {
+inline namespace VOLE_MOLE_ACT_ABI_NAMESPACE {
+
+IssueRequestResult issue_request_with_seed(Credits t_init, const Context& ctx_iss,
+                                           const Seed& seed) {
     check_t_init(t_init);
     const auto rand = expand_seed<IssueRelation>(ACT_ISSUE_SEED_DST, seed);
 
@@ -161,6 +168,11 @@ IssueRequestResult detail::issue_request_with_seed(Credits t_init, const Context
                         rand.r, rand.rho);
     return {TokenAccess::make_pending_token(rand.nf, rand.r, t_init, c), request};
 }
+
+} // namespace VOLE_MOLE_ACT_ABI_NAMESPACE
+} // namespace detail
+
+inline namespace VOLE_MOLE_ACT_ABI_NAMESPACE {
 
 IssueRequestResult issue_request(Credits t_init, const Context& ctx_iss) {
     check_t_init(t_init);
@@ -208,9 +220,13 @@ PendingSpend::PendingSpend(PendingSpend&&) noexcept = default;
 PendingSpend& PendingSpend::operator=(PendingSpend&&) noexcept = default;
 PendingSpend::~PendingSpend() = default;
 
-SpendRequestResult detail::spend_request_with_seed(Token&& token, const uov::PublicKey& pk,
-                                                   Credits d, const Context& ctx_iss,
-                                                   const Seed& seed) {
+} // namespace VOLE_MOLE_ACT_ABI_NAMESPACE
+
+namespace detail {
+inline namespace VOLE_MOLE_ACT_ABI_NAMESPACE {
+
+SpendRequestResult spend_request_with_seed(Token&& token, const uov::PublicKey& pk, Credits d,
+                                           const Context& ctx_iss, const Seed& seed) {
     const Nullifier& nf = TokenAccess::nf(token); // throws if the token was moved from
     const Opening& r = TokenAccess::r(token);
     const uov::Preimage& s = TokenAccess::s(token);
@@ -251,6 +267,11 @@ SpendRequestResult detail::spend_request_with_seed(Token&& token, const uov::Pub
 
     return {TokenAccess::make_pending_spend(rand.nf, t_next, rand.r, c_next), request};
 }
+
+} // namespace VOLE_MOLE_ACT_ABI_NAMESPACE
+} // namespace detail
+
+inline namespace VOLE_MOLE_ACT_ABI_NAMESPACE {
 
 SpendRequestResult Token::spend_request(const uov::PublicKey& pk, Credits d,
                                         const Context& ctx_iss) && {
@@ -301,6 +322,8 @@ std::optional<Token> PendingSpend::finalize_spend(const uov::PublicKey& pk,
     return Token(
         std::make_unique<Token::Impl>(Token::Impl{impl->nf, impl->t, impl->r, x_next, s_next}));
 }
+
+} // namespace VOLE_MOLE_ACT_ABI_NAMESPACE
 
 // Internal access
 

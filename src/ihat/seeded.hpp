@@ -14,6 +14,8 @@ namespace vole_mole::ihat::detail {
 constexpr size_t SEED_BYTES = 32;
 using Seed = std::array<uint8_t, SEED_BYTES>;
 
+inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
+
 // As ihat::issue_request, but using seed as the source of randomness.
 //
 // Throws std::bad_alloc if memory allocation fails and std::runtime_error if proof generation fails
@@ -44,6 +46,8 @@ UnboundRedeemRequest
 unbound_redeem_request_with_seed(const UnboundToken& token, const AnchorSet& anchors,
                                  const Context& ctx_iss, const Context& ctx_red,
                                  const ChallengeDigest& challenge_digest, const Seed& seed);
+
+} // namespace VOLE_MOLE_IHAT_ABI_NAMESPACE
 
 } // namespace vole_mole::ihat::detail
 

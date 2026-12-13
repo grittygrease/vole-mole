@@ -61,13 +61,25 @@ const UnboundIssueRelation::instance INSTANCE = {unbound_commit(NF_KEY, CTX_ISS,
 //   keccak_p(pad(b"mous\x01c0" + f(16, 0x40) + bytes(9) + f(16, 0x10) + f(16, 0x30)), 800, 12)[:45]
 //   keccak_p(pad(b"mous\x01d0" + f(16, 0x30) + bytes(9) + f(16, 0x20)), 800, 12)[:24]
 TEST(Unbound, CommitKnownAnswer) {
-    EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
-              "f190ca1f196f73bbfb0cd0734d6f35363c5e0dc65b77a1740579856b498f9fd9417a0b509e40712bb4d6"
-              "7b2237");
+    if constexpr (!EM128S) {
+        EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
+                  "f190ca1f196f73bbfb0cd0734d6f35363c5e0dc65b77a1740579856b498f9fd9417a0b509e40712b"
+                  "b4d67b2237");
+    } else {
+        EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
+                  "e3fbb3efcf78d71856000296c0b6e6ca92ee602c9e79612ee385f95d7f209efe5f2b738fa5cdc57f"
+                  "3a2da6c7b6");
+    }
 }
 
 TEST(Unbound, DeriveKnownAnswer) {
-    EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)), "61cf25dd8db795cd60d38d41d0648eee17108af59db7e0a1");
+    if constexpr (!EM128S) {
+        EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)),
+                  "61cf25dd8db795cd60d38d41d0648eee17108af59db7e0a1");
+    } else {
+        EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)),
+                  "83d281b096f95a6a9531816263503edc1698d5fa2f34b1e5");
+    }
 }
 
 // The commitment and nullifier depend on each of their inputs.
