@@ -27,9 +27,15 @@ constexpr size_t MAX_ANCHORS = 64;
 constexpr size_t NF_BYTES = 24;               // nullifier length
 constexpr size_t CTX_BYTES = 16;              // context length
 constexpr size_t CHALLENGE_DIGEST_BYTES = 32; // challenge digest length
-constexpr size_t ISSUE_PROOF_BYTES = 7272;    // issuance proof length
+#ifdef VOLE_MOLE_EM128S
+constexpr size_t ISSUE_PROOF_BYTES = 5512; // issuance proof length (FAEST-EM-128s)
 constexpr size_t ISSUE_REQUEST_BYTES = uov::M + ISSUE_PROOF_BYTES;
-constexpr size_t REDEEM_PROOF_BYTES = 8751; // redemption proof length
+constexpr size_t REDEEM_PROOF_BYTES = 6392; // redemption proof length (FAEST-EM-128s)
+#else
+constexpr size_t ISSUE_PROOF_BYTES = 7272; // issuance proof length (FAEST-EM-128f)
+constexpr size_t ISSUE_REQUEST_BYTES = uov::M + ISSUE_PROOF_BYTES;
+constexpr size_t REDEEM_PROOF_BYTES = 8632; // redemption proof length (FAEST-EM-128f)
+#endif
 constexpr size_t REDEEM_REQUEST_BYTES = NF_BYTES + REDEEM_PROOF_BYTES;
 using Nullifier = std::array<uint8_t, NF_BYTES>;
 using Context = std::array<uint8_t, CTX_BYTES>;
@@ -39,9 +45,15 @@ using IssueResponse = uov::Preimage;
 using RedeemRequest = std::array<uint8_t, REDEEM_REQUEST_BYTES>;
 
 // Protocol messages for unbound tokens.
-constexpr size_t UNBOUND_ISSUE_PROOF_BYTES = 6864; // issuance proof length
+#ifdef VOLE_MOLE_EM128S
+constexpr size_t UNBOUND_ISSUE_PROOF_BYTES = 5248; // issuance proof length (FAEST-EM-128s)
 constexpr size_t UNBOUND_ISSUE_REQUEST_BYTES = uov::M + UNBOUND_ISSUE_PROOF_BYTES;
-constexpr size_t UNBOUND_REDEEM_PROOF_BYTES = 12423; // redemption proof length
+constexpr size_t UNBOUND_REDEEM_PROOF_BYTES = 8768; // redemption proof length (FAEST-EM-128s)
+#else
+constexpr size_t UNBOUND_ISSUE_PROOF_BYTES = 6864; // issuance proof length (FAEST-EM-128f)
+constexpr size_t UNBOUND_ISSUE_REQUEST_BYTES = uov::M + UNBOUND_ISSUE_PROOF_BYTES;
+constexpr size_t UNBOUND_REDEEM_PROOF_BYTES = 12304; // redemption proof length (FAEST-EM-128f)
+#endif
 constexpr size_t UNBOUND_REDEEM_REQUEST_BYTES = NF_BYTES + UNBOUND_REDEEM_PROOF_BYTES;
 using UnboundIssueRequest = std::array<uint8_t, UNBOUND_ISSUE_REQUEST_BYTES>;
 using UnboundRedeemRequest = std::array<uint8_t, UNBOUND_REDEEM_REQUEST_BYTES>;

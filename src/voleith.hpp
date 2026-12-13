@@ -50,7 +50,186 @@
 #ifndef VOLE_MOLE_VOLEITH_HPP
 #define VOLE_MOLE_VOLEITH_HPP
 
-#include "block.hpp"          // from faest-arch-opt
+#include "aes.hpp"        // from faest-arch-opt
+#include "block.hpp"      // from faest-arch-opt
+#include "hash.hpp"       // from faest-arch-opt
+#include "vector_com.hpp" // from faest-arch-opt
+
+#include <array>
+#include <cstring>
+#include <span>
+
+#ifdef VOLE_MOLE_RIVAIN_CIPHERPOW
+namespace vole_mole::detail {
+// Rivain (ePrint 2026/1625, Fig. 2 & Sec. 5.2, Configuration 2) two-call AES-128 CipherPoW:
+// - VOLEitH PRG/BAVC/leaf-hash AES calls clear bit 0 of byte 4 of `iv` (untouched add32 lane 1),
+//   leaving plaintext selector bit 0 on all proof-side PRG calls.
+// - CipherPoW sets key-selector bits (k0[0] &= ~1, k1[0] |= 1; kappa = 127), sets plaintext
+//   selector bit 1 on both branches (p0[4] |= 1, p1[4] |= 1; theta = 95, ell = 32 counter bits),
+//   checks [c0 ^ c1]_{w-1} == 0 (w = base_w + 4: 11 zero bits on 128f, 10 on 128s), and hashes
+//   BOTH ciphertexts (c0 || c1) into H1 -> 128.41 b classical Thm. 1 bound at d = 9, 0 B wire
+//   delta.
+inline void rivain_derive_keys_prefixes(const uint8_t* h2_digest, size_t h2_len,
+                                        faest::block128& k0, faest::block128& k1,
+                                        std::array<uint8_t, 16>& p0, std::array<uint8_t, 16>& p1) {
+    static constexpr uint8_t DOM0[] = "MOLE-Rivain-CipherPoW-H0";
+    std::array<uint8_t, 64> buf;
+    faest::hash_state hs;
+    hs.init(faest::secpar::s128);
+    hs.update(DOM0, sizeof(DOM0) - 1);
+    hs.update(h2_digest, h2_len);
+    hs.finalize(buf.data(), buf.size());
+    // Key-selector domain bits (Fig. 2, kappa = 127): k0 || 0 and k1 || 1.
+    buf[0] &= 0xfeu;
+    buf[16] |= 0x01u;
+    memcpy(&k0, buf.data(), 16);
+    memcpy(&k1, buf.data() + 16, 16);
+    memcpy(p0.data(), buf.data() + 32, 16);
+    memcpy(p1.data(), buf.data() + 48, 16);
+    // Reserve bytes 0..3 for 32-bit counter (ell = 32) and set plaintext selector bit 1
+    // at bit 0 of byte 4 (theta = 95 prefix bits), disjoint from VOLEitH iv (bit 0 of byte 4 = 0).
+    p0[0] = p0[1] = p0[2] = p0[3] = 0;
+    p0[4] |= 0x01u;
+    p1[0] = p1[1] = p1[2] = p1[3] = 0;
+    p1[4] |= 0x01u;
+}
+
+inline void rivain_h1_delta(const uint8_t* h2_digest, size_t h2_len, uint32_t ctr,
+                            const uint8_t c0[16], const uint8_t c1[16], uint8_t delta_out[16],
+                            size_t delta_bits) {
+    static constexpr uint8_t DOM1[] = "MOLE-Rivain-CipherPoW-H1";
+    uint8_t ctr_le[4] = {uint8_t(ctr), uint8_t(ctr >> 8), uint8_t(ctr >> 16), uint8_t(ctr >> 24)};
+    faest::hash_state hs;
+    hs.init(faest::secpar::s128);
+    hs.update(DOM1, sizeof(DOM1) - 1);
+    hs.update(h2_digest, h2_len);
+    hs.update(ctr_le, 4);
+    hs.update(c0, 16);
+    hs.update(c1, 16);
+    hs.finalize(delta_out, 16);
+    // Clear trailing (128 - delta_bits) bits to satisfy faest_signature::check_format().
+    const size_t zero_bits = 128 - delta_bits;
+    if (zero_bits > 0) {
+        uint64_t hi = 0;
+        for (int j = 0; j < 8; ++j) {
+            hi |= uint64_t(delta_out[8 + j]) << (8 * j);
+        }
+        hi &= (uint64_t(1) << (64 - zero_bits)) - 1;
+        for (int j = 0; j < 8; ++j) {
+            delta_out[8 + j] = uint8_t(hi >> (8 * j));
+        }
+    }
+}
+
+template <typename BAVC>
+bool rivain_grind_and_open(const faest::block_secpar<BAVC::secpar_v>* __restrict__ forest,
+                           const unsigned char* __restrict__ hashed_leaves,
+                           uint8_t* __restrict__ delta_out, uint8_t* __restrict__ opening,
+                           const uint8_t* h2_digest, size_t h2_len, uint32_t* counter_out) {
+    static_assert(BAVC::secpar_v == faest::secpar::s128,
+                  "Rivain AES-128 CipherPoW requires secpar::s128");
+    static_assert(
+        BAVC::delta_bits_v == 120 || BAVC::delta_bits_v == 121,
+        "Rivain CipherPoW expects FAEST-EM-128f (delta_bits=120) or 128s (delta_bits=121)");
+    constexpr size_t ZERO_BITS = (128 - BAVC::delta_bits_v) + 3; // w+4-1: 11 (128f) or 10 (128s)
+    static_assert(ZERO_BITS >= 1 && ZERO_BITS <= 16, "ZERO_BITS must fit in 16-bit mask");
+
+    faest::block128 k0, k1;
+    std::array<uint8_t, 16> p0, p1;
+    rivain_derive_keys_prefixes(h2_digest, h2_len, k0, k1, p0, p1);
+    faest::aes_round_keys<faest::secpar::s128> rk0, rk1;
+    faest::aes_keygen<faest::secpar::s128>(&rk0, k0);
+    faest::aes_keygen<faest::secpar::s128>(&rk1, k1);
+
+    constexpr uint32_t MASK = (uint32_t{1} << ZERO_BITS) - 1;
+    std::array<faest::block128, 8> b0, b1;
+    uint32_t ctr = 0;
+    for (;;) {
+        for (size_t j = 0; j < 8; ++j) {
+            uint32_t c = ctr + static_cast<uint32_t>(j);
+            auto x0 = p0;
+            auto x1 = p1;
+            x0[0] = x1[0] = uint8_t(c);
+            x0[1] = x1[1] = uint8_t(c >> 8);
+            x0[2] = x1[2] = uint8_t(c >> 16);
+            x0[3] = x1[3] = uint8_t(c >> 24);
+            memcpy(&b0[j], x0.data(), 16);
+            memcpy(&b1[j], x1.data(), 16);
+        }
+        faest::aes_ecb<faest::secpar::s128, 1, 8>(&rk0, b0.data());
+        faest::aes_ecb<faest::secpar::s128, 1, 8>(&rk1, b1.data());
+        for (size_t j = 0; j < 8; ++j) {
+            faest::block128 yblk = b0[j] ^ b1[j];
+            uint8_t y[16];
+            memcpy(y, &yblk, 16);
+            uint32_t low = uint32_t(y[0]) | (uint32_t(y[1]) << 8);
+            if ((low & MASK) != 0) {
+                continue;
+            }
+            uint8_t c0[16], c1[16];
+            memcpy(c0, &b0[j], 16);
+            memcpy(c1, &b1[j], 16);
+            uint32_t cand_ctr = ctr + static_cast<uint32_t>(j);
+            uint8_t delta[16];
+            rivain_h1_delta(h2_digest, h2_len, cand_ctr, c0, c1, delta, BAVC::delta_bits_v);
+            std::array<uint8_t, BAVC::delta_bits_v> delta_bytes;
+            faest::expand_bits_to_bytes(delta_bytes.data(), BAVC::delta_bits_v, delta);
+            if (BAVC::open(forest, hashed_leaves, delta_bytes.data(), opening)) {
+                *counter_out = cand_ctr;
+                memcpy(delta_out, delta, 16);
+                return true;
+            }
+        }
+        if (ctr > UINT32_MAX - 8) {
+            return false;
+        }
+        ctr += 8;
+    }
+}
+
+template <typename BAVC>
+bool rivain_verify_pow_and_delta(const uint8_t* h2_digest, size_t h2_len,
+                                 std::span<const uint8_t, 4> ctr_bytes, const uint8_t* delta_in) {
+    static_assert(BAVC::secpar_v == faest::secpar::s128,
+                  "Rivain AES-128 CipherPoW requires secpar::s128");
+    static_assert(
+        BAVC::delta_bits_v == 120 || BAVC::delta_bits_v == 121,
+        "Rivain CipherPoW expects FAEST-EM-128f (delta_bits=120) or 128s (delta_bits=121)");
+    constexpr size_t ZERO_BITS = (128 - BAVC::delta_bits_v) + 3; // w+4-1: 11 (128f) or 10 (128s)
+    static_assert(ZERO_BITS >= 1 && ZERO_BITS <= 16, "ZERO_BITS must fit in 16-bit mask");
+
+    faest::block128 k0, k1;
+    std::array<uint8_t, 16> p0, p1;
+    rivain_derive_keys_prefixes(h2_digest, h2_len, k0, k1, p0, p1);
+    faest::aes_round_keys<faest::secpar::s128> rk0, rk1;
+    faest::aes_keygen<faest::secpar::s128>(&rk0, k0);
+    faest::aes_keygen<faest::secpar::s128>(&rk1, k1);
+    uint32_t ctr = uint32_t(ctr_bytes[0]) | (uint32_t(ctr_bytes[1]) << 8) |
+                   (uint32_t(ctr_bytes[2]) << 16) | (uint32_t(ctr_bytes[3]) << 24);
+    for (int i = 0; i < 4; ++i) {
+        p0[i] = p1[i] = ctr_bytes[i];
+    }
+    faest::block128 b0, b1;
+    memcpy(&b0, p0.data(), 16);
+    memcpy(&b1, p1.data(), 16);
+    faest::aes_ecb<faest::secpar::s128, 1, 1>(&rk0, &b0);
+    faest::aes_ecb<faest::secpar::s128, 1, 1>(&rk1, &b1);
+    faest::block128 yblk = b0 ^ b1;
+    uint8_t y[16], c0[16], c1[16];
+    memcpy(y, &yblk, 16);
+    memcpy(c0, &b0, 16);
+    memcpy(c1, &b1, 16);
+    constexpr uint32_t MASK = (uint32_t{1} << ZERO_BITS) - 1;
+    if (((uint32_t(y[0]) | (uint32_t(y[1]) << 8)) & MASK) != 0) {
+        return false;
+    }
+    uint8_t delta_check[16];
+    rivain_h1_delta(h2_digest, h2_len, ctr, c0, c1, delta_check, BAVC::delta_bits_v);
+    return memcmp(delta_in, delta_check, 16) == 0;
+}
+} // namespace vole_mole::detail
+#endif
+
 #include "faest_sig.hpp"      // from faest-arch-opt
 #include "hash.hpp"           // from faest-arch-opt
 #include "kos_vole_check.hpp" // from faest-arch-opt
@@ -198,6 +377,16 @@ voleith_vole_gen(proof_span<Relation> proof_bytes, const typename Relation::inst
     hasher.update(&mu, sizeof(mu));
     hasher.update_byte(4); // domain separator for H_4
     hasher.finalize(&iv, sizeof(iv));
+#ifdef VOLE_MOLE_RIVAIN_CIPHERPOW
+    // Rivain (ePrint 2026/1625, Sec. 5.2, Fig. 2) Configuration 2 plaintext domain separation:
+    // clear bit 0 of byte 4 (untouched add32 lane 1) on all VOLEitH PRG/BAVC/leaf-hash AES calls.
+    {
+        uint8_t iv_b[16];
+        memcpy(iv_b, &iv, 16);
+        iv_b[4] &= 0xfeu;
+        memcpy(&iv, iv_b, 16);
+    }
+#endif
 
     auto allocated_vole_com_data = vole_commit_data<P, false>::alloc();
     if (!allocated_vole_com_data) {
@@ -302,15 +491,30 @@ void voleith_prove_commit(proof_span<Relation> proof_bytes,
 
     // chal3 <- H_2^3(chal2 || \tilde{a}_0 || \tilde{a}_1 || ... || ctr), where ctr is chosen
     // such that the last w_grind bits of chal3 are zero ("grinding").
+    uint32_t counter;
+#ifdef VOLE_MOLE_RIVAIN_CIPHERPOW
+    std::array<uint8_t, 32> h2_digest;
+    {
+        hash_state h2;
+        h2.init(S);
+        h2.update(chal2);
+        h2.update(qs_check);
+        h2.update(proof.qs_proof());
+        h2.finalize(h2_digest.data(), h2_digest.size());
+    }
+    const bool open_success = rivain_grind_and_open<typename P::bavc_t>(
+        vole_com_data.forest().data(), vole_com_data.hashed_leaves().data(), proof.delta().data(),
+        proof.veccom_open().data(), h2_digest.data(), h2_digest.size(), &counter);
+#else
     hash_state_x4 grinding_hasher;
     grinding_hasher.init(S);
     grinding_hasher.update_1(chal2);
     grinding_hasher.update_1(qs_check);
     grinding_hasher.update_1(proof.qs_proof());
-    uint32_t counter;
     const bool open_success = grind_and_open<typename P::bavc_t>(
         vole_com_data.forest().data(), vole_com_data.hashed_leaves().data(), proof.delta().data(),
         proof.veccom_open().data(), &grinding_hasher, &counter);
+#endif
     // The grinding loop only fails if the 32-bit counter overflows, which happens with
     // negligible probability.
     if (!open_success) {
@@ -381,6 +585,16 @@ voleith_vole_reconstruct(const_proof_span<Relation> proof_bytes,
     hasher.update(&mu, sizeof(mu));
     hasher.update_byte(4); // domain separator for H_4
     hasher.finalize(&iv, sizeof(iv));
+#ifdef VOLE_MOLE_RIVAIN_CIPHERPOW
+    // Rivain (ePrint 2026/1625, Sec. 5.2, Fig. 2) Configuration 2 plaintext domain separation:
+    // clear bit 0 of byte 4 (untouched add32 lane 1) on all VOLEitH PRG/BAVC/leaf-hash AES calls.
+    {
+        uint8_t iv_b[16];
+        memcpy(iv_b, &iv, 16);
+        iv_b[4] &= 0xfeu;
+        memcpy(&iv, iv_b, 16);
+    }
+#endif
 
     block_secpar<S> delta;
     memcpy(&delta, proof.delta().data(), sizeof(delta));
@@ -473,6 +687,16 @@ bool voleith_verify_commit(const_proof_span<Relation> proof_bytes,
     std::array<uint8_t, CP::QS::CHECK_BYTES> qs_check;
     qs.verify(vole_com_data.q_mask().data(), proof.qs_proof().data(), qs_check.data());
 
+#ifdef VOLE_MOLE_RIVAIN_CIPHERPOW
+    std::array<uint8_t, 32> h2_digest;
+    hasher.init(S);
+    hasher.update(chal2);
+    hasher.update(qs_check);
+    hasher.update(proof.qs_proof());
+    hasher.finalize(h2_digest.data(), h2_digest.size());
+    return rivain_verify_pow_and_delta<typename P::bavc_t>(
+        h2_digest.data(), h2_digest.size(), proof.grinding_ctr(), proof.delta().data());
+#else
     // chal3 <- H_2^3(chal2 || \tilde{a}_0 || \tilde{a}_1 || ... || ctr)
     block_secpar<S> delta_check;
     hasher.init(S);
@@ -484,6 +708,7 @@ bool voleith_verify_commit(const_proof_span<Relation> proof_bytes,
     hasher.finalize(&delta_check, sizeof(delta_check));
 
     return memcmp(proof.delta().data(), &delta_check, sizeof(delta_check)) == 0;
+#endif
 }
 
 // Verify a proof of knowledge of a witness that satisfies Relation for instance.

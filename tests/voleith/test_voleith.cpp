@@ -368,23 +368,39 @@ FaestRelation::instance kat_instance() {
 
 } // namespace
 
-// Our verifier accepts a FAEST signature.
+// Our verifier accepts a FAEST signature (SHAKE128 mode), or rejects the SHAKE128 signature
+// under Rivain Configuration 2 CipherPoW (verifying domain separation).
 TEST(FaestInterop, VerifyKnownAnswer) {
     auto x = kat_instance();
+#ifndef VOLE_MOLE_RIVAIN_CIPHERPOW
     EXPECT_TRUE(vole_mole::detail::voleith_verify<FaestRelation>(SIG, x));
 
     // ... and rejects it for a different message.
     x.msg[0] ^= 1;
     EXPECT_FALSE(vole_mole::detail::voleith_verify<FaestRelation>(SIG, x));
+#else
+    EXPECT_FALSE(vole_mole::detail::voleith_verify<FaestRelation>(SIG, x));
+    std::array<uint8_t, SIG_BYTES> sig{};
+    vole_mole::detail::voleith_prove<FaestRelation>(sig, WITNESS, x, RHO);
+    EXPECT_TRUE(vole_mole::detail::voleith_verify<FaestRelation>(sig, x));
+    x.msg[0] ^= 1;
+    EXPECT_FALSE(vole_mole::detail::voleith_verify<FaestRelation>(sig, x));
+#endif
 }
 
 // Our prover computes a FAEST signature.
 TEST(FaestInterop, ProveKnownAnswer) {
     std::array<uint8_t, SIG_BYTES> sig{};
-    vole_mole::detail::voleith_prove<FaestRelation>(sig, WITNESS, kat_instance(), RHO);
+    auto x = kat_instance();
+    vole_mole::detail::voleith_prove<FaestRelation>(sig, WITNESS, x, RHO);
+#ifndef VOLE_MOLE_RIVAIN_CIPHERPOW
     const auto [got, want] = std::ranges::mismatch(sig, SIG);
     EXPECT_TRUE(got == sig.end()) << "signatures differ first at byte " << (got - sig.begin())
                                   << " of " << SIG_BYTES;
+#else
+    EXPECT_TRUE(vole_mole::detail::voleith_verify<FaestRelation>(sig, x));
+    EXPECT_FALSE(std::ranges::equal(sig, SIG));
+#endif
 }
 
 namespace {
@@ -506,10 +522,18 @@ TEST(DelayedInstanceBinding, DiffersFromFaest) {
 TEST(PartialWitness, SplitMatchesFaest) {
     const auto x = kat_instance();
     const Proof proof = prove_with_opts(x, {.delay_instance = false});
+#ifndef VOLE_MOLE_RIVAIN_CIPHERPOW
     const auto [got, want] = std::ranges::mismatch(proof, SIG);
     EXPECT_TRUE(got == proof.end())
         << "signatures differ first at byte " << (got - proof.begin()) << " of " << SIG_BYTES;
     EXPECT_TRUE(verify_with_opts(SIG, x, {.delay_instance = false}));
+#else
+    Proof one_step{};
+    vole_mole::detail::voleith_prove<FaestRelation>(one_step, WITNESS, x, RHO);
+    EXPECT_TRUE(std::ranges::equal(proof, one_step));
+    EXPECT_TRUE(verify_with_opts(proof, x, {.delay_instance = false}));
+    EXPECT_FALSE(verify_with_opts(SIG, x, {.delay_instance = false}));
+#endif
 }
 
 // The witness prefix is hashed into the prover's seed, so the first part depends on it.

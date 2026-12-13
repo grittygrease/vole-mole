@@ -27,6 +27,17 @@ namespace vole_mole::ihat::detail {
 
 // The VOLEitH parameter set of a VOLE-IHAT relation, registered with faest-arch-opt as the "one-way
 // function" OWF. Same as faest::v3::faest_em_128_f, except for the OWF.
+#ifdef VOLE_MOLE_EM128S
+template <faest::owf OWF>
+using VoleithParams =
+    faest::parameter_set<faest::secpar::s128, /* TAU */ 11, OWF, faest::prg::aes_ctr,
+                         faest::prg::aes_ctr, faest::leaf_hash::aes_ctr, /* W_GRIND */ 7,
+                         {faest::bavc::one_tree, /* T_OPEN */ 103},
+                         /* CRT_VOLE_MASKS */ true, /* HASH_INPUTS_V3 */ true>;
+
+template <typename P> constexpr bool is_em128f_variant() {
+    using EM128_BASE = faest::v3::faest_em_128_s;
+#else
 template <faest::owf OWF>
 using VoleithParams =
     faest::parameter_set<faest::secpar::s128, /* TAU */ 17, OWF, faest::prg::aes_ctr,
@@ -38,13 +49,14 @@ using VoleithParams =
 // CRT VOLE masks from the witness, which must start with a uniform secret of at least secpar_bytes
 // bytes.
 template <typename P> constexpr bool is_em128f_variant() {
-    using EM128F = faest::v3::faest_em_128_f;
-    return std::is_same_v<typename P::bavc_t, EM128F::bavc_t> && P::tau_v == EM128F::tau_v &&
-           P::delta_bits_v == EM128F::delta_bits_v && P::vole_prg_v == EM128F::vole_prg_v &&
-           P::leaf_hash_v == EM128F::leaf_hash_v &&
-           P::use_crt_vole_masks == EM128F::use_crt_vole_masks &&
-           P::use_v3_hash_inputs == EM128F::use_v3_hash_inputs &&
-           P::use_grinding == EM128F::use_grinding && P::CONSTS::REUSE_CRT_WITNESS &&
+    using EM128_BASE = faest::v3::faest_em_128_f;
+#endif
+    return std::is_same_v<typename P::bavc_t, EM128_BASE::bavc_t> &&
+           P::tau_v == EM128_BASE::tau_v && P::delta_bits_v == EM128_BASE::delta_bits_v &&
+           P::vole_prg_v == EM128_BASE::vole_prg_v && P::leaf_hash_v == EM128_BASE::leaf_hash_v &&
+           P::use_crt_vole_masks == EM128_BASE::use_crt_vole_masks &&
+           P::use_v3_hash_inputs == EM128_BASE::use_v3_hash_inputs &&
+           P::use_grinding == EM128_BASE::use_grinding && P::CONSTS::REUSE_CRT_WITNESS &&
            P::CONSTS::CRT_LABEL_ROW_OFFSET == 0;
 }
 
@@ -69,60 +81,71 @@ void qs_add_output_constraints(
 
 using AnchorSpan = std::span<const AnchorRef>;
 
-// The selector b is a vector of MAX_ANCHORS bits, with b[u] at bit u % 8 of byte u / 8.
-static_assert(MAX_ANCHORS % 8 == 0 && MAX_ANCHORS > 0);
-constexpr size_t SELECTOR_BYTES = MAX_ANCHORS / 8;
+// Binary-tree anchor selector: encodes the secret index i in [0, 64) in 6 witness bits inside
+// 1 byte (saving 7 witness bytes = 119 proof bytes), with 2 zero-padded bits pinned to 0.
+static_assert(MAX_ANCHORS == 64);
+constexpr size_t SELECTOR_BITS = 6;
+constexpr size_t SELECTOR_BYTES = 1;
 
-// Number of constraints added by qs_add_selector_constraints.
-constexpr size_t SELECTOR_NUM_CONSTRAINTS = MAX_ANCHORS // each b[u] is a bit, or zero if u >= N
-                                            + (MAX_ANCHORS - 1) // parity constraints
-                                            + 1;                // weight constraint
+// Number of constraints added by qs_add_selector_constraints:
+// 6 bit constraints + 2 zero-padding constraints + 1 degree-6 range constraint.
+constexpr size_t SELECTOR_NUM_CONSTRAINTS = 8 + 1;
 
-// Set the selector for the Anchor at index i. (The bits must be zero beforehand.)
+// Set the 6-bit binary selector for the Anchor at index i < MAX_ANCHORS.
 inline void encode_selector(std::span<uint8_t, SELECTOR_BYTES> b, size_t i) {
-    // Write every selector bit so that the memory access pattern doesn't depend on i.
-    for (size_t u = 0; u < MAX_ANCHORS; ++u) {
-        b[u / 8] |= static_cast<uint8_t>(vole_mole::detail::ct_eq_mask(u, i) & (1u << (u % 8)));
-    }
+    b[0] = static_cast<uint8_t>(i & 0x3fu);
 }
 
-template <typename QS> using Selector = std::array<vole_mole::detail::qs_bit<QS, 1>, MAX_ANCHORS>;
+template <typename QS> using Selector = std::array<vole_mole::detail::qs_bit<QS, 6>, MAX_ANCHORS>;
 
-// Add selector constraints for an Anchor Set of size n, where the selector starts at witness byte
-// `wit_off_b`, and return the selector. The constraints are, in order:
-//
-//   - b[u] is a bit for u in [n] and 0 otherwise (degree 2 or 1);
-//   - sum(b[0..u+1]) * b[u+1] = 0 for each u in [MAX_ANCHORS - 1] (parity constraints, degree 2);
-//   - sum(b) = 1 (weight constraint, degree 1).
-//
-// Together, they imply that exactly one b[u] with u < n is set: if b[v] = 1, then the parity
-// constraint for v - 1 implies that an even number of bits below v are set; if v is the
-// second-lowest set bit, then this is a contradiction.
+template <typename QS, size_t d>
+auto selector_expand_layer(
+    const std::array<vole_mole::detail::qs_bit<QS, d>, (size_t{1} << d)>& prev,
+    const vole_mole::detail::qs_bit<QS, 1>& xk) {
+    using vole_mole::detail::qs_bit;
+    using vole_mole::detail::qs_mul;
+    constexpr size_t M = size_t{1} << d;
+    std::array<qs_bit<QS, d + 1>, 2 * M> next;
+    for (size_t u = 0; u < M; ++u) {
+        const auto p1 = qs_mul<QS, d, 1>(prev[u], xk);
+        const auto p0 = qs_bit<QS, d + 1>(prev[u]) + p1; // prev * (1 + xk) using 1 mul instead of 2
+        next[u] = p0;
+        next[u | M] = p1;
+    }
+    return next;
+}
+
 template <typename QS>
 Selector<QS> qs_add_selector_constraints(QS* qs, size_t n, size_t wit_off_b) {
     using vole_mole::detail::qs_add_bit_constraint;
-    using vole_mole::detail::qs_mul;
+    using vole_mole::detail::qs_bit;
     using vole_mole::detail::qs_to_gfsecpar;
-    using qs_bit = vole_mole::detail::qs_bit<QS, 1>;
 
-    Selector<QS> b;
-    for (size_t u = 0; u < MAX_ANCHORS; ++u) {
-        b[u] = qs->get_witness_bit(8 * wit_off_b + u);
-        if (u < n) {
-            qs_add_bit_constraint(qs, b[u]);
-        } else {
-            qs->add_constraint(qs_to_gfsecpar(b[u]));
-        }
+    std::array<qs_bit<QS, 1>, SELECTOR_BITS> x;
+    for (size_t k = 0; k < SELECTOR_BITS; ++k) {
+        x[k] = qs->get_witness_bit(8 * wit_off_b + k);
+        qs_add_bit_constraint(qs, x[k]);
+    }
+    // Pin unused bits 6 and 7 to zero for non-malleability.
+    for (size_t k = SELECTOR_BITS; k < 8; ++k) {
+        qs->add_constraint(qs_to_gfsecpar(qs->get_witness_bit(8 * wit_off_b + k)));
     }
 
-    qs_bit prefix = b[0];
-    for (size_t u = 0; u + 1 < MAX_ANCHORS; ++u) {
-        qs->add_constraint(qs_to_gfsecpar(qs_mul<QS, 1, 1>(prefix, b[u + 1])));
-        prefix += b[u + 1];
-    }
+    // Build all 64 Lagrange basis indicators L_u(x) of degree 6 in 62 qs_bit multiplications.
+    std::array<qs_bit<QS, 1>, 2> l1 = {x[0] + faest::poly1(1), x[0]};
+    const auto l2 = selector_expand_layer<QS, 1>(l1, x[1]);
+    const auto l3 = selector_expand_layer<QS, 2>(l2, x[2]);
+    const auto l4 = selector_expand_layer<QS, 3>(l3, x[3]);
+    const auto l5 = selector_expand_layer<QS, 4>(l4, x[4]);
+    const auto l6 = selector_expand_layer<QS, 5>(l5, x[5]);
 
-    qs->add_constraint(qs_to_gfsecpar(prefix + faest::poly1(1)));
-    return b;
+    // Range constraint: sum_{u < n} L_u(x) = 1 (degree 6 <= QS_DEGREE).
+    qs_bit<QS, 6> rsum(faest::poly1(1), qs);
+    for (size_t u = 0; u < n; ++u) {
+        rsum += l6[u];
+    }
+    qs->add_constraint(qs_to_gfsecpar(rsum));
+    return l6;
 }
 
 // Add the signature constraint: Q(s) equals the first M bytes of the Keccak output `out`, where
@@ -142,19 +165,19 @@ void qs_add_signature_constraint(
     using vole_mole::detail::qs_mul;
     using qs_1 = keccak::detail::qs_val<QS, 1>;
     using qs_2 = keccak::detail::qs_val<QS, 2>;
-    using qs_3 = keccak::detail::qs_val<QS, 3>;
+    using qs_8 = keccak::detail::qs_val<QS, 8>;
     using qs_out = keccak::detail::qs_val<QS, keccak::detail::OUTPUT_DEGREE>;
-    static_assert(3 <= keccak::detail::OUTPUT_DEGREE);
+    static_assert(8 <= keccak::detail::OUTPUT_DEGREE);
 
     const uov::detail::Combination<QS> l(chal2, dst);
     std::array<qs_1, uov::N> s;
     for (size_t i = 0; i < uov::N; ++i) {
         s[i] = qs->load_witness_8_bits_and_combine(8 * (wit_off_s + i));
     }
-    qs_3 lq(poly1(0), qs);
+    qs_8 lq(poly1(0), qs);
     for (size_t u = 0; u < anchors.size(); ++u) {
         const qs_2 lp = uov::detail::qs_eval_combined_public_map<QS>(anchors[u].get(), s, l);
-        lq += qs_mul<QS, 1, 2>(b[u], lp);
+        lq += qs_mul<QS, 6, 2>(b[u], lp);
     }
 
     qs_out lout(poly1(0), qs);

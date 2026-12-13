@@ -21,12 +21,18 @@ using Credits = uint64_t;
 constexpr size_t CREDIT_BYTES = sizeof(Credits);
 
 // Protocol messages.
-constexpr size_t NF_BYTES = 24;            // nullifier length
-constexpr size_t CTX_BYTES = 16;           // issuance context length
-constexpr size_t COMMITMENT_BYTES = 32;    // commitment length
-constexpr size_t ISSUE_PROOF_BYTES = 7000; // issuance proof length
+constexpr size_t NF_BYTES = 24;         // nullifier length
+constexpr size_t CTX_BYTES = 16;        // issuance context length
+constexpr size_t COMMITMENT_BYTES = 32; // commitment length
+#ifdef VOLE_MOLE_EM128S
+constexpr size_t ISSUE_PROOF_BYTES = 5336; // issuance proof length (FAEST-EM-128s)
 constexpr size_t ISSUE_REQUEST_BYTES = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
-constexpr size_t SPEND_PROOF_BYTES = 17319; // spend proof length
+constexpr size_t SPEND_PROOF_BYTES = 11859; // spend proof length (FAEST-EM-128s)
+#else
+constexpr size_t ISSUE_PROOF_BYTES = 7000; // issuance proof length (FAEST-EM-128f)
+constexpr size_t ISSUE_REQUEST_BYTES = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
+constexpr size_t SPEND_PROOF_BYTES = 17081; // spend proof length (FAEST-EM-128f)
+#endif
 constexpr size_t SPEND_REQUEST_BYTES =
     NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 constexpr size_t SPEND_RESPONSE_BYTES = CREDIT_BYTES + uov::N;
