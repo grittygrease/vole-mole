@@ -81,15 +81,10 @@ size_t count_violated(const std::vector<bool>& v) {
     return n;
 }
 
-// Indices of the selector constraints.
-constexpr size_t SELECTOR_OFF = 8 * REDEEM_WIT_OFF_B; // b[u] is a bit, or zero if u >= N
-constexpr size_t PARITY_OFF = SELECTOR_OFF + MAX_ANCHORS;
-constexpr size_t WEIGHT_OFF = PARITY_OFF + MAX_ANCHORS - 1;
-
-void set_selector(Witness& w, size_t u, bool value) {
-    const size_t b = selector_bit(u);
-    w[b / 8] = static_cast<uint8_t>((w[b / 8] & ~(1u << (b % 8))) | (unsigned{value} << (b % 8)));
-}
+// Indices of the selector constraints for the 6-bit binary-tree selector.
+constexpr size_t SELECTOR_OFF =
+    8 * REDEEM_WIT_OFF_B; // 6 bit constraints + 2 zero-pad constraints + 1 range constraint
+constexpr size_t SELECTOR_RANGE_OFF = SELECTOR_OFF + 8;
 
 } // namespace
 
@@ -137,11 +132,6 @@ TEST(RedeemRelation, RejectsWrongSelector) {
     const auto x = make_instance();
     const auto honest = honest_witness();
 
-    // No Anchor is selected. (Then Q = 0, so the output constraints are violated too.)
-    auto w = honest;
-    set_selector(w, ISSUER, false);
-    EXPECT_TRUE(evaluate(w, x)[WEIGHT_OFF]) << "empty selector";
-
     // Another Anchor is selected.
     for (size_t u = 0; u < x.anchors.size(); ++u) {
         if (u != ISSUER) {
@@ -149,48 +139,64 @@ TEST(RedeemRelation, RejectsWrongSelector) {
         }
     }
 
-    // Two or three Anchors are selected.
-    for (size_t u = 0; u < x.anchors.size(); ++u) {
-        if (u != ISSUER) {
-            w = honest;
-            set_selector(w, u, true);
-            EXPECT_GT(count_violated(evaluate(w, x)), 0u) << "also selected " << u;
-        }
-    }
-    w = honest;
-    set_selector(w, 0, true);
-    set_selector(w, 2, true);
-    EXPECT_GT(count_violated(evaluate(w, x)), 0u) << "selected all three";
-
-    // An index beyond the end of the Anchor Set is selected. (Then Q = 0, so the output
-    // constraints are violated too.)
+    // An index beyond the end of the Anchor Set is selected.
     for (const size_t u : {x.anchors.size(), MAX_ANCHORS - 1}) {
-        w = honest;
-        set_selector(w, ISSUER, false);
-        set_selector(w, u, true);
+        auto w = honest;
+        w[REDEEM_WIT_OFF_B] = static_cast<uint8_t>(u);
         const auto violated = evaluate(w, x);
-        EXPECT_TRUE(violated[SELECTOR_OFF + u]) << "selected " << u;
-        EXPECT_FALSE(violated[WEIGHT_OFF]) << "selected " << u;
+        EXPECT_GT(count_violated(violated), 0u) << "selected " << u;
+        EXPECT_TRUE(violated[SELECTOR_RANGE_OFF]) << "selected " << u;
     }
 }
 
-// The parity constraints are needed: the weight constraint alone accepts any odd number of
-// selected Anchors. If P[0] and P[2] are the same key, then selecting all of 0, 1, 2 selects
-// Q = P[1], since P[0] + P[2] cancel out in characteristic 2. (AnchorSet rejects repeated keys, but
-// the relation doesn't rely on that. Even with distinct keys, selecting several Anchors would
-// select their sum, which is a different map than any one of them.)
-TEST(RedeemRelation, ParityConstraintsRejectOddWeight) {
-    const uov::PublicKey& other = anchors().keys[0];
-    const std::array<AnchorRef, 3> keys = {other, uov_key_pair().pk, other};
-    const auto x = make_instance(keys);
-    auto w = honest_witness();
-    set_selector(w, 0, true);
-    set_selector(w, 2, true);
-    const auto violated = evaluate(w, x);
+// Unused upper bits (bits 6 and 7) of the 1-byte binary selector are constrained to zero.
+TEST(RedeemRelation, RejectsSelectorPaddingBits) {
+    const auto x = make_instance();
+    const auto honest = honest_witness();
+    for (const uint8_t mask : {uint8_t{0x40}, uint8_t{0x80}, uint8_t{0xc0}}) {
+        auto w = honest;
+        w[REDEEM_WIT_OFF_B] |= mask;
+        const auto violated = evaluate(w, x);
+        EXPECT_GT(count_violated(violated), 0u) << "pad mask " << unsigned(mask);
+        EXPECT_TRUE(violated[SELECTOR_OFF + 6] || violated[SELECTOR_OFF + 7]);
+    }
+}
 
-    // Only the first parity constraint is violated.
-    EXPECT_EQ(count_violated(violated), 1u);
-    EXPECT_TRUE(violated[PARITY_OFF]); // b[0] * b[1] = 0
+// Deterministic interop tests for the 6-bit binary-tree selector at N = 2, 5, 64.
+TEST(RedeemRelation, BinaryTreeSelectorInteropVectors) {
+    const uov::PublicKey& issuer = uov_key_pair().pk;
+    const uov::PublicKey& other = anchors().keys[0];
+    for (const size_t n : {size_t{2}, size_t{5}, size_t{64}}) {
+        for (const size_t i : {size_t{0}, n / 2, n - 1}) {
+            std::vector<AnchorRef> keys(n, other);
+            keys[i] = issuer;
+            const auto x = make_instance(keys);
+            const auto w = honest_witness(i);
+            EXPECT_EQ(w[REDEEM_WIT_OFF_B], static_cast<uint8_t>(i));
+            const auto violated = evaluate(w, x);
+            EXPECT_EQ(violated.size(), RedeemRelation::NUM_CONSTRAINTS);
+            EXPECT_EQ(count_violated(violated), 0u) << "n = " << n << ", i = " << i;
+
+            // Setting unused padding bits 6 or 7 must violate the padding constraints.
+            for (const uint8_t pad : {uint8_t{0x40}, uint8_t{0x80}, uint8_t{0xc0}}) {
+                auto bad_pad = w;
+                bad_pad[REDEEM_WIT_OFF_B] |= pad;
+                const auto v = evaluate(bad_pad, x);
+                EXPECT_TRUE(v[SELECTOR_OFF + 6] || v[SELECTOR_OFF + 7])
+                    << "n = " << n << ", pad = " << unsigned(pad);
+            }
+
+            // Out-of-range index i >= N (when N < MAX_ANCHORS) must violate the range constraint.
+            if (n < MAX_ANCHORS) {
+                for (const size_t bad_i : {n, MAX_ANCHORS - 1}) {
+                    auto bad_range = w;
+                    bad_range[REDEEM_WIT_OFF_B] = static_cast<uint8_t>(bad_i);
+                    const auto v = evaluate(bad_range, x);
+                    EXPECT_TRUE(v[SELECTOR_RANGE_OFF]) << "n = " << n << ", bad_i = " << bad_i;
+                }
+            }
+        }
+    }
 }
 
 TEST(RedeemRelation, WrongInstanceViolatesAConstraint) {

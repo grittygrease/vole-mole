@@ -9,6 +9,7 @@
 #include "act/seeded.hpp"
 #include "act/spend.hpp"
 #include "act/token.hpp"
+#include "ct.hpp"
 #include "dst.hpp"
 #include "voleith.hpp"
 
@@ -87,6 +88,14 @@ void check_t_init(Credits t_init) {
     if (t_init == 0) {
         throw std::invalid_argument("VOLE-ACT: initial credit must be positive");
     }
+}
+
+bool ct_targets_equal(const uov::Target& a, const uov::Target& b) {
+    uint64_t diff = 0;
+    for (size_t j = 0; j < uov::M; ++j) {
+        diff |= a[j] ^ b[j];
+    }
+    return vole_mole::detail::ct_is_zero_mask(diff) != 0;
 }
 
 } // namespace
@@ -199,7 +208,7 @@ std::optional<Token> PendingToken::finalize_issue(const uov::PublicKey& pk,
     }
     const std::unique_ptr<Impl> impl = std::move(impl_);
 
-    if (pk.eval(response) != tag(impl->c, 0)) {
+    if (!ct_targets_equal(pk.eval(response), tag(impl->c, 0))) {
         return std::nullopt;
     }
     return Token(std::make_unique<Token::Impl>(
@@ -234,7 +243,7 @@ SpendRequestResult spend_request_with_seed(Token&& token, const uov::PublicKey& 
     const Credits x = token.refund();
 
     // The prover requires a valid witness. (A proof for an invalid one wouldn't verify anyway.)
-    if (pk.eval(s) != tag(commit(nf, ctx_iss, t, r), x)) {
+    if (!ct_targets_equal(pk.eval(s), tag(commit(nf, ctx_iss, t, r), x))) {
         throw std::invalid_argument(
             "VOLE-ACT: token wasn't issued by this Issuer for this issuance context");
     }
@@ -315,7 +324,7 @@ std::optional<Token> PendingSpend::finalize_spend(const uov::PublicKey& pk,
     uov::Preimage s_next;
     std::copy_n(response.begin() + RESP_OFF_S, uov::N, s_next.begin());
 
-    if (pk.eval(s_next) != tag(impl->c, x_next)) {
+    if (!ct_targets_equal(pk.eval(s_next), tag(impl->c, x_next))) {
         return std::nullopt;
     }
 

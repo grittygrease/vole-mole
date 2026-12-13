@@ -78,7 +78,7 @@ size_t count_violated(const std::vector<bool>& v) {
 
 // Indices of the constraints.
 constexpr size_t CARRY_OFF = SPEND_WITNESS_BITS;
-constexpr size_t SUM_OFF = CARRY_OFF + 2 * CREDIT_BITS;
+constexpr size_t SUM_OFF = CARRY_OFF + 2 * (8 * CLA_CARRY_BYTES);
 constexpr size_t KECCAK_OFF = SUM_OFF + CREDIT_BITS + 1;
 
 // Whether every violated constraint is in [begin, end).
@@ -94,29 +94,29 @@ bool only_violated_in(const std::vector<bool>& v, size_t begin, size_t end) {
 } // namespace
 
 TEST(SpendRelation, Carries) {
-    EXPECT_EQ(carries(0, 0), 0u);
-    EXPECT_EQ(carries(1, 1), 0b1u);        // k_1 = 1
-    EXPECT_EQ(carries(0b11, 0b01), 0b11u); // k_1 = k_2 = 1
-    EXPECT_EQ(carries(MAX_CREDITS, 1), MAX_CREDITS);
-    EXPECT_EQ(carries(uint64_t{1} << 63, uint64_t{1} << 63), uint64_t{1} << 63);
+    EXPECT_EQ(block_carries(0, 0)[0], 0u);
+    EXPECT_EQ(block_carries(0xff, 1)[0], 0x01u);        // k_8 = 1
+    EXPECT_EQ(block_carries(0xffff, 1)[0], 0x03u);      // k_8 = k_16 = 1
+    EXPECT_EQ(block_carries(MAX_CREDITS, 1)[0], 0xffu); // all 8 byte-boundary carries
+    EXPECT_EQ(block_carries(uint64_t{1} << 63, uint64_t{1} << 63)[0], 0x80u); // k_64 = 1
 }
 
-// Tests for the ripple-carry adder, qs_add_credits, on its own. The witness holds a, b, and the
-// carries of a + b, each as a little-endian credit value.
+// Tests for the 8-bit carry-lookahead adder, qs_add_credits, on its own. The witness holds a, b,
+// and the 8 byte-boundary carries of a + b (1 byte).
 namespace {
 
 constexpr size_t ADDER_OFF_A = 0;
 constexpr size_t ADDER_OFF_B = CREDIT_BYTES;
 constexpr size_t ADDER_OFF_K = 2 * CREDIT_BYTES;
-using AdderWitness = std::array<uint8_t, 3 * CREDIT_BYTES>;
+using AdderWitness = std::array<uint8_t, 2 * CREDIT_BYTES + CLA_CARRY_BYTES>;
 
-AdderWitness adder_witness(uint64_t a, uint64_t b, uint64_t k) {
+AdderWitness adder_witness(uint64_t a, uint64_t b, uint8_t k) {
     AdderWitness w{};
     for (size_t i = 0; i < CREDIT_BYTES; ++i) {
         w[ADDER_OFF_A + i] = uint8_t(a >> (8 * i));
         w[ADDER_OFF_B + i] = uint8_t(b >> (8 * i));
-        w[ADDER_OFF_K + i] = uint8_t(k >> (8 * i));
     }
+    w[ADDER_OFF_K] = k;
     return w;
 }
 
@@ -178,11 +178,11 @@ std::vector<std::pair<uint64_t, uint64_t>> adder_test_cases() {
 
 TEST(SpendRelation, AdderComputesSum) {
     for (const auto& [a, b] : adder_test_cases()) {
-        const auto w = adder_witness(a, b, carries(a, b));
+        const auto w = adder_witness(a, b, block_carries(a, b)[0]);
         const unsigned __int128 expected = (unsigned __int128)a + b;
         for (const bool b_public : {false, true}) {
             const auto r = run_adder(w, b, b_public);
-            EXPECT_EQ(r.violated.size(), CREDIT_BITS);
+            EXPECT_EQ(r.violated.size(), 8 * CLA_CARRY_BYTES);
             EXPECT_EQ(count_violated(r.violated), 0u)
                 << "a = " << a << ", b = " << b << ", public = " << b_public;
             EXPECT_EQ(r.low, uint64_t(expected))
@@ -195,15 +195,68 @@ TEST(SpendRelation, AdderComputesSum) {
 
 TEST(SpendRelation, AdderRejectsWrongCarries) {
     for (const auto& [a, b] : adder_test_cases()) {
-        const uint64_t k = carries(a, b);
-        for (size_t i = 0; i < CREDIT_BITS; ++i) {
-            const auto w = adder_witness(a, b, k ^ (uint64_t{1} << i));
+        const uint8_t k = block_carries(a, b)[0];
+        for (size_t i = 0; i < 8 * CLA_CARRY_BYTES; ++i) {
+            const auto w = adder_witness(a, b, static_cast<uint8_t>(k ^ (1u << i)));
             for (const bool b_public : {false, true}) {
                 EXPECT_GT(count_violated(run_adder(w, b, b_public).violated), 0u)
-                    << "a = " << a << ", b = " << b << ", flipped k_" << i + 1
+                    << "a = " << a << ", b = " << b << ", flipped chunk carry " << i + 1
                     << ", public = " << b_public;
             }
         }
+    }
+}
+
+// Deterministic cross-implementation interop vectors for the 8-bit CLA adder.
+TEST(SpendRelation, ClaAdderInteropVectors) {
+    // 65-bit overflow: 0xFFFFFFFFFFFFFFFF + 1 = 2^64 (all 8 byte-boundary carries set).
+    {
+        constexpr uint64_t a = 0xffffffffffffffffULL;
+        constexpr uint64_t b = 1ULL;
+        const uint8_t k = block_carries(a, b)[0];
+        EXPECT_EQ(k, 0xffu);
+        for (const bool b_public : {false, true}) {
+            const auto r = run_adder(adder_witness(a, b, k), b, b_public);
+            EXPECT_EQ(r.violated.size(), 8u);
+            EXPECT_EQ(count_violated(r.violated), 0u);
+            EXPECT_EQ(r.low, 0ULL);
+            EXPECT_TRUE(r.high);
+            EXPECT_GT(
+                count_violated(run_adder(adder_witness(a, b, k ^ 0x80u), b, b_public).violated),
+                0u);
+        }
+    }
+
+    // Exact complement without overflow: 0x0102030405060708 + 0xFEFDFCFBFAF9F8F7 = 2^64 - 1.
+    {
+        constexpr uint64_t a = 0x0102030405060708ULL;
+        constexpr uint64_t b = 0xfefdfcfbfaf9f8f7ULL;
+        const uint8_t k = block_carries(a, b)[0];
+        EXPECT_EQ(k, 0x00u);
+        for (const bool b_public : {false, true}) {
+            const auto r = run_adder(adder_witness(a, b, k), b, b_public);
+            EXPECT_EQ(r.violated.size(), 8u);
+            EXPECT_EQ(count_violated(r.violated), 0u);
+            EXPECT_EQ(r.low, 0xffffffffffffffffULL);
+            EXPECT_FALSE(r.high);
+            EXPECT_GT(count_violated(run_adder(adder_witness(a, b, 0x01u), b, b_public).violated),
+                      0u);
+        }
+    }
+
+    // Full spend conservation with both carry bytes k1 and k2 populated:
+    // t = 0xFFFFFFFFFFFFFFFF, x = 1, d = 0xFEFDFCFBFAF9F8F7, t' = 0x0102030405060709
+    // => t + x = 2^64 (k1 = 0xff), t' + d = 2^64 (k2 = 0xff).
+    {
+        constexpr Credits t = 0xffffffffffffffffULL;
+        constexpr Credits x = 1ULL;
+        constexpr Credits d = 0xfefdfcfbfaf9f8f7ULL;
+        constexpr Credits t_next = 0x0102030405060709ULL;
+        const SpendState st = make_state(t, x, t_next);
+        const auto w = encode_spend_witness(st, d, CTX_ISS);
+        EXPECT_EQ(w[SPEND_WIT_OFF_K1], 0xffu);
+        EXPECT_EQ(w[SPEND_WIT_OFF_K2], 0xffu);
+        EXPECT_EQ(count_violated(evaluate(w, make_instance(st, d))), 0u);
     }
 }
 

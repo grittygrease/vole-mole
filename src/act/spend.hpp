@@ -81,7 +81,7 @@
 namespace vole_mole::act::detail {
 
 constexpr size_t SPEND_QS_DEGREE =
-    std::max(keccak::detail::QS_DEGREE, size_t{2}); // bit and carry constraints: 2
+    std::max(keccak::detail::QS_DEGREE, size_t{9}); // 8-bit CLA carry-out has degree 9
 static_assert(SPEND_QS_DEGREE - 1 + 4 <= 32, "faest-arch-opt supports at most 32 masks");
 static_assert(2 <= keccak::detail::OUTPUT_DEGREE); // P(s) is lifted to the output degree
 
@@ -97,9 +97,10 @@ constexpr size_t SPEND_WIT_OFF_NF_NEXT = SPEND_WIT_OFF_C + COMMITMENT_BYTES;
 constexpr size_t SPEND_WIT_OFF_T_NEXT = SPEND_WIT_OFF_NF_NEXT + NF_BYTES;
 constexpr size_t SPEND_WIT_OFF_R_NEXT = SPEND_WIT_OFF_T_NEXT + CREDIT_BYTES;
 constexpr size_t SPEND_WIT_OFF_S = SPEND_WIT_OFF_R_NEXT + R_BYTES;
-constexpr size_t SPEND_WIT_OFF_K1 = SPEND_WIT_OFF_S + uov::N;        // carries of t + x
-constexpr size_t SPEND_WIT_OFF_K2 = SPEND_WIT_OFF_K1 + CREDIT_BYTES; // carries of t' + d
-constexpr size_t SPEND_WIT_OFF_COM_STATES = SPEND_WIT_OFF_K2 + CREDIT_BYTES;
+constexpr size_t SPEND_WIT_OFF_K1 = SPEND_WIT_OFF_S + uov::N; // carries of t + x
+constexpr size_t CLA_CARRY_BYTES = 1; // 8 byte-boundary carries per 64-bit adder
+constexpr size_t SPEND_WIT_OFF_K2 = SPEND_WIT_OFF_K1 + CLA_CARRY_BYTES; // carries of t' + d
+constexpr size_t SPEND_WIT_OFF_COM_STATES = SPEND_WIT_OFF_K2 + CLA_CARRY_BYTES;
 constexpr size_t SPEND_WIT_OFF_TAG_STATES =
     SPEND_WIT_OFF_COM_STATES + keccak::detail::COMMITTED_STATES_BYTES;
 constexpr size_t SPEND_WIT_OFF_COM_NEXT_STATES =
@@ -163,51 +164,62 @@ static_assert(keccak::detail::input_map_is_valid(SPEND_COM_NEXT_TO_WIT, SPEND_WI
               "SPEND_COM_NEXT_TO_WIT is malformed");
 
 constexpr size_t SPEND_NUM_CONSTRAINTS =
-    SPEND_WITNESS_BITS                            // bit constraints
-    + 2 * CREDIT_BITS                             // V3: carries of t + x and t' + d
-    + CREDIT_BITS + 1                             // V3: t + x = t' + d
+    SPEND_WITNESS_BITS          // bit constraints
+    + 2 * (8 * CLA_CARRY_BYTES) // V3: 8 byte-boundary carries each for t + x and t' + d
+    + CREDIT_BITS + 1           // V3: t + x = t' + d
     + 3 * keccak::detail::NUM_SEGMENT_CONSTRAINTS // V1,V2: segments end in a committed state
     + 8 * COMMITMENT_BYTES                        // V1: Com() ends in c
     + 1                     // V1: Tag() ends in P(s) (random linear combination)
     + 8 * COMMITMENT_BYTES; // V2: Com() ends in c'
 
-// The carries k_1, ..., k_64 of a + b, with k_(i+1) at bit i.
-constexpr uint64_t carries(uint64_t a, uint64_t b) {
+// The 8 byte-boundary carries k_8, k_16, ..., k_64 of a + b packed into 1 byte.
+constexpr std::array<uint8_t, CLA_CARRY_BYTES> block_carries(uint64_t a, uint64_t b) {
     uint64_t k = 0;
-    uint64_t out = 0;
-    for (size_t i = 0; i < CREDIT_BITS; ++i) {
-        const uint64_t ai = (a >> i) & 1, bi = (b >> i) & 1;
-        k = (ai & bi) | (ai & k) | (bi & k);
-        out |= k << i;
+    uint8_t out = 0;
+    for (size_t blk = 0; blk < 8; ++blk) {
+        for (size_t j = 0; j < 8; ++j) {
+            const size_t i = 8 * blk + j;
+            const uint64_t ai = (a >> i) & 1, bi = (b >> i) & 1;
+            k = (ai & bi) | (ai & k) | (bi & k);
+        }
+        out |= static_cast<uint8_t>(k << blk);
     }
-    return out;
+    return {out};
 }
 
-// Ripple-carry adder: compute the CREDIT_BITS + 1 bits of a + b over the integers, where a and b
-// are credit values given bit by bit: a(i) and b(i) return bit i (from the least significant bit)
-// as a committed bit of degree 1, which may be public. The carries k_1, ..., k_64 are the witness
-// bits starting at witness byte `wit_off_carries` (see `carries`).
-//
-// Adds CREDIT_BITS constraints of degree 2: k_(i+1) = maj(a_i, b_i, k_i), where k_0 = 0 and maj is
-// the majority function, i.e., the carry out of a_i + b_i + k_i, which over GF(2) is
-// a_i b_i + a_i k_i + b_i k_i. Bit i of the sum is a_i + b_i + k_i for i < 64, and bit 64 is k_64.
+// 8-bit carry-lookahead adder: commits only the 8 byte-boundary carries (1 byte witness per adder)
+// and computes internal carries symbolically up to degree 9 <= SPEND_QS_DEGREE.
 template <typename QS, typename A, typename B>
-std::array<qs_bit<QS, 1>, CREDIT_BITS + 1> qs_add_credits(QS* qs, const A& a, const B& b,
+std::array<qs_bit<QS, 8>, CREDIT_BITS + 1> qs_add_credits(QS* qs, const A& a, const B& b,
                                                           size_t wit_off_carries) {
     using bit_1 = qs_bit<QS, 1>;
     using bit_2 = qs_bit<QS, 2>;
-    std::array<bit_1, CREDIT_BITS + 1> sum;
-    bit_1 k(faest::poly1(0), qs); // k_0
-    for (size_t i = 0; i < CREDIT_BITS; ++i) {
-        const bit_1 a_i = a(i), b_i = b(i);
-        sum[i] = a_i + b_i + k;
-        const bit_1 next = qs->get_witness_bit(8 * wit_off_carries + i);
-        const bit_2 maj =
-            qs_mul<QS, 1, 1>(a_i, b_i) + qs_mul<QS, 1, 1>(a_i, k) + qs_mul<QS, 1, 1>(b_i, k);
-        qs->add_constraint(qs_to_gfsecpar(maj + keccak::detail::qs_lift<2>(next)));
-        k = next;
+    std::array<qs_bit<QS, 8>, CREDIT_BITS + 1> sum;
+    bit_1 cin(faest::poly1(0), qs);
+    for (size_t blk = 0; blk < 8; ++blk) {
+        // Carry recurrence inside an 8-bit block: c_{j+1} = g_j + p_j * c_j.
+        // Degrees: c_0 (deg 1), c_1 (deg 2), ..., c_7 (deg 8), c_8 (deg 9).
+        const auto step = [&]<size_t dc>(const qs_bit<QS, dc>& c_prev, size_t j) {
+            const size_t idx = 8 * blk + j;
+            const bit_1 ai = a(idx), bi = b(idx);
+            const bit_1 p = ai + bi;
+            const bit_2 g = qs_mul<QS, 1, 1>(ai, bi);
+            sum[idx] = qs_bit<QS, 8>(p) + qs_bit<QS, 8>(c_prev);
+            return qs_bit<QS, dc + 1>(g) + qs_mul<QS, 1, dc>(p, c_prev);
+        };
+        const auto c1 = step(cin, 0);
+        const auto c2 = step(c1, 1);
+        const auto c3 = step(c2, 2);
+        const auto c4 = step(c3, 3);
+        const auto c5 = step(c4, 4);
+        const auto c6 = step(c5, 5);
+        const auto c7 = step(c6, 6);
+        const auto c8 = step(c7, 7); // degree 9 <= SPEND_QS_DEGREE
+        const bit_1 next = qs->get_witness_bit(8 * wit_off_carries + blk);
+        qs->add_constraint(qs_to_gfsecpar(c8 + qs_bit<QS, 9>(next)));
+        cin = next;
     }
-    sum[CREDIT_BITS] = k;
+    sum[CREDIT_BITS] = qs_bit<QS, 8>(cin);
     return sum;
 }
 
@@ -246,8 +258,8 @@ encode_spend_witness(const SpendState& st, Credits d, const Context& ctx_iss) {
     put(SPEND_WIT_OFF_R_NEXT, st.r_next);
     put(SPEND_WIT_OFF_S, st.s);
 
-    put(SPEND_WIT_OFF_K1, encode_credits(carries(st.t, st.x)));
-    put(SPEND_WIT_OFF_K2, encode_credits(carries(st.t_next, d)));
+    put(SPEND_WIT_OFF_K1, block_carries(st.t, st.x));
+    put(SPEND_WIT_OFF_K2, block_carries(st.t_next, d));
 
     using keccak::detail::COMMITTED_STATES_BYTES;
     using keccak::detail::encode_committed_states;

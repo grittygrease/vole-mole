@@ -43,7 +43,7 @@ inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
 constexpr bool EM128S = (VOLE_MOLE_EM128S != 0);
 
 // Version of the draft this implements (distinct for non-default suite profiles).
-constexpr uint8_t VERSION = EM128S ? 100 : 0;
+constexpr uint8_t VERSION = EM128S ? 102 : 2;
 
 // The maximum size of an Anchor Set.
 constexpr size_t MAX_ANCHORS = 64;
@@ -54,7 +54,7 @@ constexpr size_t CTX_BYTES = 16;                           // context length
 constexpr size_t CHALLENGE_DIGEST_BYTES = 32;              // challenge digest length
 constexpr size_t ISSUE_PROOF_BYTES = EM128S ? 5512 : 7272; // issuance proof length
 constexpr size_t ISSUE_REQUEST_BYTES = uov::M + ISSUE_PROOF_BYTES;
-constexpr size_t REDEEM_PROOF_BYTES = EM128S ? 6469 : 8751; // redemption proof length
+constexpr size_t REDEEM_PROOF_BYTES = EM128S ? 6392 : 8632; // redemption proof length
 constexpr size_t REDEEM_REQUEST_BYTES = NF_BYTES + REDEEM_PROOF_BYTES;
 using Nullifier = std::array<uint8_t, NF_BYTES>;
 using Context = std::array<uint8_t, CTX_BYTES>;
@@ -66,7 +66,7 @@ using RedeemRequest = std::array<uint8_t, REDEEM_REQUEST_BYTES>;
 // Protocol messages for unbound tokens.
 constexpr size_t UNBOUND_ISSUE_PROOF_BYTES = EM128S ? 5248 : 6864; // issuance proof length
 constexpr size_t UNBOUND_ISSUE_REQUEST_BYTES = uov::M + UNBOUND_ISSUE_PROOF_BYTES;
-constexpr size_t UNBOUND_REDEEM_PROOF_BYTES = EM128S ? 8845 : 12423; // redemption proof length
+constexpr size_t UNBOUND_REDEEM_PROOF_BYTES = EM128S ? 8768 : 12304; // redemption proof length
 constexpr size_t UNBOUND_REDEEM_REQUEST_BYTES = NF_BYTES + UNBOUND_REDEEM_PROOF_BYTES;
 using UnboundIssueRequest = std::array<uint8_t, UNBOUND_ISSUE_REQUEST_BYTES>;
 using UnboundRedeemRequest = std::array<uint8_t, UNBOUND_REDEEM_REQUEST_BYTES>;

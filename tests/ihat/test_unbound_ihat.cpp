@@ -200,7 +200,7 @@ TEST(IhatUnbound, KnownAnswers) {
         auto res2 = unbound_issue_request_with_seed(CTX_ISS, SEED);
         EXPECT_TRUE(std::ranges::equal(res1.request, res2.request));
         EXPECT_EQ(shake128_hex(res1.request),
-                  "5242f88f29c07b53d11d9ec999eeb0b00f38b4304e8184db95658d0935d593c5");
+                  "6ae4862ccebd3f7baaf715cb764cf7d1961535cd99626ec5dd6bc898e6f98eeb");
         const auto resp = unbound_issue_response(sk, res1.request, CTX_ISS);
         ASSERT_TRUE(resp.has_value());
         auto tok = std::move(res1.pending_token).finalize_issue(pk, *resp);
@@ -213,7 +213,7 @@ TEST(IhatUnbound, KnownAnswers) {
                                                            CHALLENGE_DIGEST, redeem_seed);
         EXPECT_TRUE(std::ranges::equal(red1, red2));
         EXPECT_EQ(shake128_hex(red1),
-                  "5160906ae2f62e39230a7013b3edb3f20c842859fd9968c1cc62585e6a6b317c");
+                  "658ad602a9f76540f4a94a022e9036c049b8e7a862c18b82295ffaa607f9e0f4");
         const auto nf = unbound_finalize_redeem(set, red1, CTX_ISS, CTX_RED, CHALLENGE_DIGEST);
         ASSERT_TRUE(nf.has_value());
         EXPECT_EQ(*nf, derive(TokenAccess::nf_key(*tok), CTX_RED));
@@ -262,12 +262,12 @@ TEST(UnboundIssueRequest, SeedExpansion) {
     const auto res = make_request(); // with SEED = 0x50, 0x51, ..., 0x6f
     if constexpr (!EM128S) {
         EXPECT_EQ(to_hex(TokenAccess::nf_key(res.pending_token)),
-                  "c69776951efe0050355e7d494d51e877");
-        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "58762a3c0165aa296da5cd5708c18a38");
+                  "df0d4575c85d6be50356f28635cb3e15");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "67445462d432141c3f73c92fd3fab4b0");
     } else {
         EXPECT_EQ(to_hex(TokenAccess::nf_key(res.pending_token)),
-                  "bac9d49ffa24246043bd543dfbd5d447");
-        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "68c869fa9c7dfa15c39f1e01b6290ba8");
+                  "bd851547f1f7370f505071b9581dfb4b");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "f2210d03d8dbbd73dd3f045cf2667e27");
     }
 }
 

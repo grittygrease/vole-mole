@@ -39,7 +39,7 @@ inline namespace VOLE_MOLE_ACT_ABI_NAMESPACE {
 constexpr bool EM128S = (VOLE_MOLE_EM128S != 0);
 
 // Version of the draft this implements (distinct for non-default suite profiles).
-constexpr uint8_t VERSION = EM128S ? 100 : 0;
+constexpr uint8_t VERSION = EM128S ? 102 : 2;
 
 // Credit values, i.e., credits held by a token, refunds, and spends.
 using Credits = uint64_t;
@@ -51,7 +51,7 @@ constexpr size_t CTX_BYTES = 16;                           // issuance context l
 constexpr size_t COMMITMENT_BYTES = 32;                    // commitment length
 constexpr size_t ISSUE_PROOF_BYTES = EM128S ? 5336 : 7000; // issuance proof length
 constexpr size_t ISSUE_REQUEST_BYTES = COMMITMENT_BYTES + ISSUE_PROOF_BYTES;
-constexpr size_t SPEND_PROOF_BYTES = EM128S ? 12013 : 17319; // spend proof length
+constexpr size_t SPEND_PROOF_BYTES = EM128S ? 11859 : 17081; // spend proof length
 constexpr size_t SPEND_REQUEST_BYTES =
     NF_BYTES + CREDIT_BYTES + COMMITMENT_BYTES + SPEND_PROOF_BYTES;
 constexpr size_t SPEND_RESPONSE_BYTES = CREDIT_BYTES + uov::N;

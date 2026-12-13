@@ -274,7 +274,7 @@ TEST(Act, KnownAnswers) {
         auto res2 = issue_request_with_seed(T_INIT, CTX_ISS, SEED);
         EXPECT_TRUE(std::ranges::equal(res1.request, res2.request));
         EXPECT_EQ(shake128_hex(res1.request),
-                  "bca6dbf50d0f46ab54d0650fcfb0cb545a8d6b25fe826989fe7ea1936ee435f8");
+                  "717f7416c6bcc66403038a288e20e5c5c47f35dbb48864256a2c198981ebc810");
         const auto issue_resp = issue_response(sk, res1.request, T_INIT, CTX_ISS);
         ASSERT_TRUE(issue_resp.has_value());
         auto tok = std::move(res1.pending_token).finalize_issue(pk, *issue_resp);
@@ -287,7 +287,7 @@ TEST(Act, KnownAnswers) {
             spend_request_with_seed(std::move(*tok), pk, D, CTX_ISS, SPEND_SEED);
         EXPECT_TRUE(std::ranges::equal(sp_req1, sp_req2));
         EXPECT_EQ(shake128_hex(sp_req1),
-                  "bf8758bcc75637557379357e04b7afcc7881e716f9b9b6c87e1c0c23cddfc554");
+                  "da0b1f51d28d2daeba8a8047688ebea5c955f332624692c75822e5b19f052792");
         const auto sp_resp = spend_response(sk, sp_req1, CTX_ISS, 3);
         ASSERT_TRUE(sp_resp.has_value());
         EXPECT_EQ(sp_resp->nf, spent_nf);
@@ -336,12 +336,12 @@ TEST(IssueRequest, SeedExpansion) {
     const auto res = make_request();
     if constexpr (!EM128S) {
         EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
-                  "8eea0a9ddefda10aa0cf801dbc01dbe8492165eaebc44e20");
-        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "8f96fd313dd712eb63273fa1c5a96662");
+                  "7612f388f3724e85e9c9aa88372e6912b1d2a68d146921b8");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "87eb374302bde91afcbc7b3c0eb9e437");
     } else {
         EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
-                  "08fd68214b8ee7683ce01187bd4cba270738c501083b7a15");
-        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "5f33cae1ef75ffa9f4eeca91f7f1824f");
+                  "9a24a3308f652120b37df00e8d0ed0d7173bfd6a7a02d019");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "087de77ddbc153f1ccd4a3ae8844ccca");
     }
 }
 
@@ -478,12 +478,12 @@ TEST(Spend, SeedExpansion) {
     const auto& pending = spend().pending_spend;
     if constexpr (!EM128S) {
         EXPECT_EQ(to_hex(TokenAccess::nf(pending)),
-                  "a76a1d19445904e37d2dc54f97fcaccbb4fc96467f9bb4ae");
-        EXPECT_EQ(to_hex(TokenAccess::r(pending)), "95d6311377d29c53952720fc0baf61a4");
+                  "58fa7546975d04c1dba6d8a365dfd4f138a3c373dd08b9c1");
+        EXPECT_EQ(to_hex(TokenAccess::r(pending)), "43f6610987f51be512b1dc604d6eb722");
     } else {
         EXPECT_EQ(to_hex(TokenAccess::nf(pending)),
-                  "29c795544933d7052d3df47129f66b4e8f1c750626b400b3");
-        EXPECT_EQ(to_hex(TokenAccess::r(pending)), "b3b5c953b75b01955575dea567ce9a0a");
+                  "bdf3b2c68ee8b5ae19dead1781b14c6df9842548eba321e7");
+        EXPECT_EQ(to_hex(TokenAccess::r(pending)), "9b7dbcf97d698112006089598c9a2e4e");
     }
 }
 

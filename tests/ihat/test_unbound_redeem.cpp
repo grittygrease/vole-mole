@@ -83,17 +83,12 @@ size_t count_violated(const std::vector<bool>& v) {
 }
 
 // Indices of the constraints.
-constexpr size_t SELECTOR_OFF = 8 * UNBOUND_REDEEM_WIT_OFF_B; // b[u] is a bit, or zero if u >= N
-constexpr size_t WEIGHT_OFF = SELECTOR_OFF + 2 * MAX_ANCHORS - 1;
+constexpr size_t SELECTOR_OFF = 8 * UNBOUND_REDEEM_WIT_OFF_B;
+constexpr size_t SELECTOR_RANGE_OFF = SELECTOR_OFF + 8;
 constexpr size_t DERIVE_OUT_OFF =
     SELECTOR_OFF + SELECTOR_NUM_CONSTRAINTS + 2 * keccak::detail::NUM_SEGMENT_CONSTRAINTS;
 constexpr size_t SIGNATURE_OFF = DERIVE_OUT_OFF + 8 * NF_BYTES;
 static_assert(SIGNATURE_OFF + 1 == UNBOUND_REDEEM_NUM_CONSTRAINTS);
-
-void set_selector(Witness& w, size_t u, bool value) {
-    const size_t b = unbound_selector_bit(u);
-    w[b / 8] = static_cast<uint8_t>((w[b / 8] & ~(1u << (b % 8))) | (unsigned{value} << (b % 8)));
-}
 
 } // namespace
 
@@ -154,11 +149,6 @@ TEST(UnboundRedeemRelation, RejectsWrongSelector) {
     const auto x = make_instance();
     const auto honest = honest_witness();
 
-    // No Anchor is selected.
-    auto w = honest;
-    set_selector(w, ISSUER, false);
-    EXPECT_TRUE(evaluate(w, x)[WEIGHT_OFF]) << "empty selector";
-
     // Another Anchor is selected.
     for (size_t u = 0; u < x.anchors.size(); ++u) {
         if (u != ISSUER) {
@@ -166,16 +156,23 @@ TEST(UnboundRedeemRelation, RejectsWrongSelector) {
         }
     }
 
-    // Two Anchors are selected.
-    w = honest;
-    set_selector(w, 0, true);
-    EXPECT_GT(count_violated(evaluate(w, x)), 0u) << "also selected 0";
-
     // An index beyond the end of the Anchor Set is selected.
-    w = honest;
-    set_selector(w, ISSUER, false);
-    set_selector(w, x.anchors.size(), true);
-    EXPECT_TRUE(evaluate(w, x)[SELECTOR_OFF + x.anchors.size()]);
+    for (const size_t u : {x.anchors.size(), MAX_ANCHORS - 1}) {
+        auto w = honest;
+        w[UNBOUND_REDEEM_WIT_OFF_B] = static_cast<uint8_t>(u);
+        const auto violated = evaluate(w, x);
+        EXPECT_GT(count_violated(violated), 0u) << "selected " << u;
+        EXPECT_TRUE(violated[SELECTOR_RANGE_OFF]) << "selected " << u;
+    }
+
+    // Unused padding bits (bits 6 and 7) of the 1-byte selector must be zero.
+    for (const uint8_t mask : {uint8_t{0x40}, uint8_t{0x80}, uint8_t{0xc0}}) {
+        auto w = honest;
+        w[UNBOUND_REDEEM_WIT_OFF_B] |= mask;
+        const auto violated = evaluate(w, x);
+        EXPECT_GT(count_violated(violated), 0u) << "pad mask " << unsigned(mask);
+        EXPECT_TRUE(violated[SELECTOR_OFF + 6] || violated[SELECTOR_OFF + 7]);
+    }
 }
 
 TEST(UnboundRedeemRelation, WrongInstanceViolatesAConstraint) {

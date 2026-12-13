@@ -58,8 +58,8 @@
 
 namespace vole_mole::ihat::detail {
 
-constexpr size_t REDEEM_QS_DEGREE =
-    std::max(keccak::detail::QS_DEGREE, size_t{3}); // Q(s) has degree 3
+constexpr size_t REDEEM_QS_DEGREE = std::max(
+    keccak::detail::QS_DEGREE, size_t{8}); // Q(s) has degree 8 (deg-6 selector * deg-2 UOV)
 static_assert(REDEEM_QS_DEGREE - 1 + 4 <= 32, "faest-arch-opt supports at most 32 masks");
 
 // Witness layout.

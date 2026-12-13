@@ -63,22 +63,22 @@ const UnboundIssueRelation::instance INSTANCE = {unbound_commit(NF_KEY, CTX_ISS,
 TEST(Unbound, CommitKnownAnswer) {
     if constexpr (!EM128S) {
         EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
-                  "f190ca1f196f73bbfb0cd0734d6f35363c5e0dc65b77a1740579856b498f9fd9417a0b509e40712b"
-                  "b4d67b2237");
+                  "5e5dcf6d5c6e9e621e83f9c84ec65d41f0b91f30ec8b8fa20af81b9b6893d0796f75b97345b3fb"
+                  "cebd183e76b3");
     } else {
         EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
-                  "e3fbb3efcf78d71856000296c0b6e6ca92ee602c9e79612ee385f95d7f209efe5f2b738fa5cdc57f"
-                  "3a2da6c7b6");
+                  "91c108e0d7cf85e92c6ea5f78cff9af8327c5b1a5b4aeed5798c5a4ba375011e905adc74d0b9e7"
+                  "8f2b7cfe5827");
     }
 }
 
 TEST(Unbound, DeriveKnownAnswer) {
     if constexpr (!EM128S) {
         EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)),
-                  "61cf25dd8db795cd60d38d41d0648eee17108af59db7e0a1");
+                  "30e6b4d1276466cf9ebfd760afee194fec1ecee5a93dfd1f");
     } else {
         EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)),
-                  "83d281b096f95a6a9531816263503edc1698d5fa2f34b1e5");
+                  "ddf80a3aa4889499a320d7016280ea2d3f7e189994c5689e");
     }
 }
 
