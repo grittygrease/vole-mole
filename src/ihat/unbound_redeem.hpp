@@ -146,6 +146,7 @@ static_assert(UNBOUND_REDEEM_WIT_OFF_R == 0 && R_BYTES >= UnboundRedeemParams::s
 
 struct UnboundRedeemRelation {
     using params = UnboundRedeemParams;
+    static constexpr bool USE_CIPHERPOW = RIVAIN_CIPHERPOW;
 
     using instance = RedeemInstance;
 

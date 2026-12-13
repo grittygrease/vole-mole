@@ -61,24 +61,38 @@ const UnboundIssueRelation::instance INSTANCE = {unbound_commit(NF_KEY, CTX_ISS,
 //   keccak_p(pad(b"mous\x01c0" + f(16, 0x40) + bytes(9) + f(16, 0x10) + f(16, 0x30)), 800, 12)[:45]
 //   keccak_p(pad(b"mous\x01d0" + f(16, 0x30) + bytes(9) + f(16, 0x20)), 800, 12)[:24]
 TEST(Unbound, CommitKnownAnswer) {
-    if constexpr (!EM128S) {
+    if constexpr (!EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
                   "5e5dcf6d5c6e9e621e83f9c84ec65d41f0b91f30ec8b8fa20af81b9b6893d0796f75b97345b3fb"
                   "cebd183e76b3");
-    } else {
+    } else if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+        EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
+                  "f2e09f7b4637837c490da813b9c0d887b38f0a977602faabd0f2baf973b1d66579b1f4297de321"
+                  "6a476e9c8ddb");
+    } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
                   "91c108e0d7cf85e92c6ea5f78cff9af8327c5b1a5b4aeed5798c5a4ba375011e905adc74d0b9e7"
                   "8f2b7cfe5827");
+    } else {
+        EXPECT_EQ(to_hex(unbound_commit(NF_KEY, CTX_ISS, R)),
+                  "5e8f2fa50d874f29b4e014397b0625ced4a210b9ab4d4403b8e578d759fc99732a69cfad77c7ce"
+                  "9031fae9ce51");
     }
 }
 
 TEST(Unbound, DeriveKnownAnswer) {
-    if constexpr (!EM128S) {
+    if constexpr (!EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)),
                   "30e6b4d1276466cf9ebfd760afee194fec1ecee5a93dfd1f");
-    } else {
+    } else if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+        EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)),
+                  "d7ed257138874b2a94efb0bf8c8a93fc97360913d97b9fab");
+    } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)),
                   "ddf80a3aa4889499a320d7016280ea2d3f7e189994c5689e");
+    } else {
+        EXPECT_EQ(to_hex(derive(NF_KEY, CTX_RED)),
+                  "7aa5bdf875d8a8f6b77568a2ee5ced40bc9672e0db6d139f");
     }
 }
 

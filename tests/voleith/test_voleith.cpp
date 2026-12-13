@@ -1,14 +1,22 @@
 // Tests for our VOLEitH prover and verifier.
 
+#include "qs_bit.hpp"  // internal
 #include "voleith.hpp" // internal
 
+#include "test.hpp"
+
+#include "aes.hpp"        // from faest-arch-opt
+#include "aes_defs.hpp"   // from faest-arch-opt
 #include "api.hpp"        // from faest-arch-opt
+#include "block.hpp"      // from faest-arch-opt
+#include "constants.hpp"  // from faest-arch-opt
 #include "faest.hpp"      // from faest-arch-opt
 #include "faest_keys.hpp" // from faest-arch-opt
 #include "faest_sig.hpp"  // from faest-arch-opt
 #include "hash.hpp"       // from faest-arch-opt
 #include "owf_proof.hpp"  // from faest-arch-opt
 #include "parameters.hpp" // from faest-arch-opt
+#include "vector_com.hpp" // from faest-arch-opt; NOLINT(misc-include-cleaner)
 
 #include <gtest/gtest.h>
 
@@ -619,4 +627,219 @@ TEST(ChallengeBinders, FirstPartIsIndependentOfChal2Binder) {
     const Proof proof2 = prove_with_opts(x, {.chal2_binder = CHAL2_BINDER});
     EXPECT_TRUE(std::ranges::equal(first_part(proof), first_part(proof2)));
     EXPECT_FALSE(std::ranges::equal(proof, proof2));
+}
+
+namespace {
+
+constexpr faest::owf OWF_TEST_NON_AES =
+    static_cast<faest::owf>((0x79u << 8) | 0b10'0000 /* owf_flag_witness_bits_check */);
+static_assert(faest::is_owf_with_witness_bits_check(OWF_TEST_NON_AES));
+static_assert(!faest::is_owf_with_aes_ecb(OWF_TEST_NON_AES));
+static_assert(!faest::is_owf_with_aes_em(OWF_TEST_NON_AES));
+
+} // namespace
+
+template <> struct faest::OWF_CONSTANTS<faest::secpar::s128, OWF_TEST_NON_AES> {
+    constexpr static size_t WITNESS_BITS = 128;
+    constexpr static size_t QS_DEGREE = 2;
+    constexpr static bool REUSE_CRT_WITNESS = true;
+    constexpr static bool valid = true;
+};
+
+namespace {
+
+using NonAesTestParams =
+    faest::parameter_set<faest::secpar::s128, /* TAU */ 17, OWF_TEST_NON_AES, faest::prg::aes_ctr,
+                         faest::prg::aes_ctr, faest::leaf_hash::aes_ctr, /* W_GRIND */ 8,
+                         {faest::bavc::one_tree, /* T_OPEN */ 105},
+                         /* CRT_VOLE_MASKS */ true, /* HASH_INPUTS_V3 */ true>;
+
+struct NonAesTestRelation {
+    using params = NonAesTestParams;
+    struct instance {
+        std::array<uint8_t, 4> tag;
+    };
+    static constexpr size_t NUM_CONSTRAINTS = 128;
+    static constexpr size_t WITNESS_PREFIX_BYTES = 16;
+    static constexpr std::array<uint8_t, 7> DST_ARR = {'t', 'e', 's', 't', 0, 'c', 'p'};
+    static constexpr std::span<const uint8_t> DST = DST_ARR;
+
+    static void hash_instance(faest::hash_state& hasher, const instance& x) {
+        hasher.update(x.tag);
+    }
+
+    template <typename QS>
+    static void
+    constraints(QS* qs, const instance& /* x */,
+                std::span<const uint8_t, params::CONSTS::QS::CHALLENGE_BYTES> /* chal2 */) {
+        for (size_t i = 0; i < 128; ++i) {
+            vole_mole::detail::qs_add_bit_constraint(qs, qs->get_witness_bit(i));
+        }
+    }
+};
+
+struct CipherPowVectorResult {
+    std::array<uint8_t, 32> h2;
+    std::array<uint8_t, 16> k0;
+    std::array<uint8_t, 16> k1;
+    std::array<uint8_t, 16> p0;
+    std::array<uint8_t, 16> p1;
+    uint32_t ctr;
+    std::array<uint8_t, 4> ctr_le;
+    std::array<uint8_t, 16> c0;
+    std::array<uint8_t, 16> c1;
+    std::array<uint8_t, 16> chall3;
+};
+
+template <typename BAVC> CipherPowVectorResult solve_cipherpow_vector() {
+    std::array<uint8_t, 56> chal2{};
+    chal2.fill(0x11);
+    std::array<uint8_t, 16> qs_check{};
+    qs_check.fill(0x22);
+    std::array<uint8_t, 128> qs_proof{};
+    qs_proof.fill(0x33);
+
+    CipherPowVectorResult out{};
+    out.h2 = vole_mole::detail::rivain_h2_digest(chal2, qs_check, qs_proof);
+
+    faest::block128 k0_blk{}, k1_blk{};
+    vole_mole::detail::rivain_derive_keys_prefixes(out.h2, k0_blk, k1_blk, out.p0, out.p1);
+    std::memcpy(out.k0.data(), &k0_blk, 16);
+    std::memcpy(out.k1.data(), &k1_blk, 16);
+
+    faest::aes_round_keys<faest::secpar::s128> rk0{}, rk1{};
+    faest::aes_keygen<faest::secpar::s128>(&rk0, k0_blk);
+    faest::aes_keygen<faest::secpar::s128>(&rk1, k1_blk);
+
+    constexpr size_t ZERO_BITS = (128 - BAVC::delta_bits_v) + 3;
+    constexpr uint32_t MASK = (uint32_t{1} << ZERO_BITS) - 1;
+    for (uint32_t ctr = 0; ctr < (1u << 20); ++ctr) {
+        std::array<uint8_t, 4> cb = {static_cast<uint8_t>(ctr), static_cast<uint8_t>(ctr >> 8),
+                                     static_cast<uint8_t>(ctr >> 16),
+                                     static_cast<uint8_t>(ctr >> 24)};
+        auto x0 = out.p0;
+        auto x1 = out.p1;
+        for (size_t i = 0; i < 4; ++i) {
+            x0[i] = x1[i] = cb[i];
+        }
+        faest::block128 b0{}, b1{};
+        std::memcpy(&b0, x0.data(), 16);
+        std::memcpy(&b1, x1.data(), 16);
+        faest::aes_ecb<faest::secpar::s128, 1, 1>(&rk0, &b0);
+        faest::aes_ecb<faest::secpar::s128, 1, 1>(&rk1, &b1);
+        std::memcpy(out.c0.data(), &b0, 16);
+        std::memcpy(out.c1.data(), &b1, 16);
+        const uint32_t low = static_cast<uint32_t>(out.c0[0] ^ out.c1[0]) |
+                             (static_cast<uint32_t>(out.c0[1] ^ out.c1[1]) << 8);
+        if ((low & MASK) == 0) {
+            out.ctr = ctr;
+            out.ctr_le = cb;
+            vole_mole::detail::rivain_h1_delta<BAVC::delta_bits_v>(out.h2, ctr, out.c0, out.c1,
+                                                                   out.chall3);
+            return out;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+// Verify Rivain Configuration 2 CipherPoW interop vector with 0x0b H_2^3 separator on 128f.
+TEST(RivainCipherPoW, InteropVector128f) {
+    using BAVC = faest::v3::faest_em_128_f::bavc_t;
+    const auto v = solve_cipherpow_vector<BAVC>();
+    EXPECT_EQ(vole_mole::test::to_hex(v.h2),
+              "fc66821d9b8450fcd490f001ba9a3419dcd4e7feed465a0210155fa07476bfb4");
+    EXPECT_EQ(vole_mole::test::to_hex(v.k0), "f877e2582678dc6fb1e1571c9c0d8f57");
+    EXPECT_EQ(vole_mole::test::to_hex(v.k1), "9d0381423e0136cc45507a4e5766ac96");
+    EXPECT_EQ(vole_mole::test::to_hex(v.p0), "00000000edad331c9f5638623fe20b75");
+    EXPECT_EQ(vole_mole::test::to_hex(v.p1), "00000000e76ff5719a62a9ef4eb61441");
+    EXPECT_EQ(v.ctr, 2452u);
+    EXPECT_EQ(vole_mole::test::to_hex(v.c0), "3b743891fb8f0d8efd0946947fd8f800");
+    EXPECT_EQ(vole_mole::test::to_hex(v.c1), "3b64b5285a28c6553d633103401774c1");
+    EXPECT_EQ(vole_mole::test::to_hex(v.chall3), "40a9fef9ed025c98af5c75f570582000");
+    EXPECT_TRUE(vole_mole::detail::rivain_verify_pow_and_delta<BAVC>(v.h2, v.ctr_le, v.chall3));
+}
+
+// Verify Rivain Configuration 2 CipherPoW interop vector with 0x0b H_2^3 separator on 128s.
+TEST(RivainCipherPoW, InteropVector128s) {
+    using BAVC = faest::v3::faest_em_128_s::bavc_t;
+    const auto v = solve_cipherpow_vector<BAVC>();
+    EXPECT_EQ(vole_mole::test::to_hex(v.h2),
+              "fc66821d9b8450fcd490f001ba9a3419dcd4e7feed465a0210155fa07476bfb4");
+    EXPECT_EQ(vole_mole::test::to_hex(v.k0), "f877e2582678dc6fb1e1571c9c0d8f57");
+    EXPECT_EQ(vole_mole::test::to_hex(v.k1), "9d0381423e0136cc45507a4e5766ac96");
+    EXPECT_EQ(vole_mole::test::to_hex(v.p0), "00000000edad331c9f5638623fe20b75");
+    EXPECT_EQ(vole_mole::test::to_hex(v.p1), "00000000e76ff5719a62a9ef4eb61441");
+    EXPECT_EQ(v.ctr, 1671u);
+    EXPECT_EQ(vole_mole::test::to_hex(v.c0), "7e5ad5b5015875293676bea5ee07d61d");
+    EXPECT_EQ(vole_mole::test::to_hex(v.c1), "7e6ea8d5246c6b7530a3a0a57559ae46");
+    EXPECT_EQ(vole_mole::test::to_hex(v.chall3), "40fdcacaeaa02b3a9c6f779b53622000");
+    EXPECT_TRUE(vole_mole::detail::rivain_verify_pow_and_delta<BAVC>(v.h2, v.ctr_le, v.chall3));
+}
+
+// Negative regression test: omitting the 0x0b H_2^3 separator byte from h2_digest changes
+// h2_digest, changes derived (k0, k1, p0, p1), and causes verification of a valid proof to fail.
+TEST(RivainCipherPoW, RejectsOmittedDomainSeparator0x0b) {
+    using BAVC128f = faest::v3::faest_em_128_f::bavc_t;
+    using BAVC128s = faest::v3::faest_em_128_s::bavc_t;
+
+    std::array<uint8_t, 56> chal2{};
+    chal2.fill(0x11);
+    std::array<uint8_t, 16> qs_check{};
+    qs_check.fill(0x22);
+    std::array<uint8_t, 128> qs_proof{};
+    qs_proof.fill(0x33);
+
+    std::array<uint8_t, 32> h2_without_0x0b{};
+    faest::hash_state hs;
+    hs.init(faest::secpar::s128);
+    hs.update(chal2);
+    hs.update(qs_check);
+    hs.update(qs_proof);
+    hs.finalize(h2_without_0x0b.data(), h2_without_0x0b.size());
+
+    const auto v128f = solve_cipherpow_vector<BAVC128f>();
+    const auto v128s = solve_cipherpow_vector<BAVC128s>();
+    EXPECT_NE(h2_without_0x0b, v128f.h2);
+
+    faest::block128 bad_k0_blk{}, bad_k1_blk{};
+    std::array<uint8_t, 16> bad_k0{}, bad_k1{}, bad_p0{}, bad_p1{};
+    vole_mole::detail::rivain_derive_keys_prefixes(h2_without_0x0b, bad_k0_blk, bad_k1_blk, bad_p0,
+                                                   bad_p1);
+    std::memcpy(bad_k0.data(), &bad_k0_blk, 16);
+    std::memcpy(bad_k1.data(), &bad_k1_blk, 16);
+    EXPECT_NE(bad_k0, v128f.k0);
+    EXPECT_NE(bad_k1, v128f.k1);
+    EXPECT_NE(bad_p0, v128f.p0);
+    EXPECT_NE(bad_p1, v128f.p1);
+
+    EXPECT_FALSE(vole_mole::detail::rivain_verify_pow_and_delta<BAVC128f>(
+        h2_without_0x0b, v128f.ctr_le, v128f.chall3));
+    EXPECT_FALSE(vole_mole::detail::rivain_verify_pow_and_delta<BAVC128s>(
+        h2_without_0x0b, v128s.ctr_le, v128s.chall3));
+}
+
+// Non-AES OWF round-trip verification and domain separation between CipherPoW and SHAKE grinding.
+TEST(RivainCipherPoW, NonAesOwfRoundTripAndDomainSeparation) {
+    using Rel = NonAesTestRelation;
+    const Rel::instance x{{0xde, 0xad, 0xbe, 0xef}};
+    const std::array<uint8_t, vole_mole::detail::WITNESS_BYTES<Rel>> witness = {
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+        0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe};
+    const vole_mole::detail::ProveSeed<Rel> rho = {0x42};
+
+    std::array<uint8_t, vole_mole::detail::PROOF_BYTES<Rel>> cp_proof{};
+    std::array<uint8_t, vole_mole::detail::PROOF_BYTES<Rel>> shake_proof{};
+    vole_mole::detail::voleith_prove<Rel, true>(cp_proof, witness, x, rho);
+    vole_mole::detail::voleith_prove<Rel, false>(shake_proof, witness, x, rho);
+
+    EXPECT_TRUE((vole_mole::detail::voleith_verify<Rel, true>(cp_proof, x)));
+    EXPECT_TRUE((vole_mole::detail::voleith_verify<Rel, false>(shake_proof, x)));
+    EXPECT_FALSE((vole_mole::detail::voleith_verify<Rel, false>(cp_proof, x)));
+    EXPECT_FALSE((vole_mole::detail::voleith_verify<Rel, true>(shake_proof, x)));
+
+    auto tampered = cp_proof;
+    tampered.back() ^= 1;
+    EXPECT_FALSE((vole_mole::detail::voleith_verify<Rel, true>(tampered, x)));
 }

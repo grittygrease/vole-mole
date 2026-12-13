@@ -325,6 +325,7 @@ static_assert(SPEND_WIT_OFF_R == 0 && R_BYTES >= SpendParams::secpar_bytes);
 
 struct SpendRelation {
     using params = SpendParams;
+    static constexpr bool USE_CIPHERPOW = RIVAIN_CIPHERPOW;
 
     struct instance {
         std::reference_wrapper<const uov::PublicKey> pk;

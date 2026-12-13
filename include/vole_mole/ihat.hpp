@@ -13,8 +13,16 @@
 #define VOLE_MOLE_EM128S 0
 #endif
 
-#if VOLE_MOLE_EM128S
+#ifndef VOLE_MOLE_RIVAIN_CIPHERPOW
+#define VOLE_MOLE_RIVAIN_CIPHERPOW 0
+#endif
+
+#if VOLE_MOLE_EM128S && VOLE_MOLE_RIVAIN_CIPHERPOW
+#define VOLE_MOLE_IHAT_ABI_NAMESPACE em128s_cipherpow_abi
+#elif VOLE_MOLE_EM128S
 #define VOLE_MOLE_IHAT_ABI_NAMESPACE em128s_abi
+#elif VOLE_MOLE_RIVAIN_CIPHERPOW
+#define VOLE_MOLE_IHAT_ABI_NAMESPACE em128f_cipherpow_abi
 #else
 #define VOLE_MOLE_IHAT_ABI_NAMESPACE em128f_abi
 #endif
@@ -42,8 +50,11 @@ inline namespace VOLE_MOLE_IHAT_ABI_NAMESPACE {
 // Whether this build uses FAEST-EM-128s instead of FAEST-EM-128f.
 constexpr bool EM128S = (VOLE_MOLE_EM128S != 0);
 
+// Whether this build uses Rivain Configuration 2 CipherPoW instead of SHAKE grinding.
+constexpr bool RIVAIN_CIPHERPOW = (VOLE_MOLE_RIVAIN_CIPHERPOW != 0);
+
 // Version of the draft this implements (distinct for non-default suite profiles).
-constexpr uint8_t VERSION = EM128S ? 102 : 2;
+constexpr uint8_t VERSION = static_cast<uint8_t>((EM128S ? 102 : 2) + (RIVAIN_CIPHERPOW ? 2 : 0));
 
 // The maximum size of an Anchor Set.
 constexpr size_t MAX_ANCHORS = 64;

@@ -50,11 +50,17 @@
 #ifndef VOLE_MOLE_VOLEITH_HPP
 #define VOLE_MOLE_VOLEITH_HPP
 
+#include "ct.hpp"
+
+#include "aes.hpp"            // from faest-arch-opt
+#include "aes_defs.hpp"       // from faest-arch-opt
 #include "block.hpp"          // from faest-arch-opt
 #include "faest_sig.hpp"      // from faest-arch-opt
 #include "hash.hpp"           // from faest-arch-opt
 #include "kos_vole_check.hpp" // from faest-arch-opt
+#include "parameters.hpp"     // from faest-arch-opt
 #include "quicksilver.hpp"    // from faest-arch-opt
+#include "util.hpp"           // from faest-arch-opt
 #include "vole_commit.hpp"    // from faest-arch-opt
 // faest-arch-opt only instantiates these templates for its own parameter sets, so we include the
 // implementations to instantiate them for ours.
@@ -64,14 +70,242 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace vole_mole::detail {
+
+template <typename Relation> struct relation_use_cipherpow : std::false_type {};
+template <typename Relation>
+    requires requires {
+        { Relation::USE_CIPHERPOW } -> std::convertible_to<bool>;
+    }
+struct relation_use_cipherpow<Relation> : std::bool_constant<Relation::USE_CIPHERPOW> {};
+
+template <typename Relation>
+inline constexpr bool USE_CIPHERPOW = relation_use_cipherpow<Relation>::value;
+
+// Rivain (ePrint 2026/1625, Fig. 2 & Sec. 5.2, Configuration 2) two-call AES-128 CipherPoW:
+// - VOLEitH PRG/BAVC/leaf-hash AES calls clear bit 0 of byte 4 of `iv` (untouched add32 lane 1),
+//   leaving plaintext selector bit 0 on all proof-side PRG calls.
+// - CipherPoW sets key-selector bits (k0[0] &= ~1, k1[0] |= 1; kappa = 127), sets plaintext
+//   selector bit 1 on both branches (p0[4] |= 1, p1[4] |= 1; theta = 95, ell = 32 counter bits),
+//   checks [c0 ^ c1]_{z} == 0 (z = (128 - delta_bits) + 3: 11 bits on 128f, 10 on 128s), and
+//   hashes BOTH ciphertexts (c0 || c1) into H1 with domain separator 0x0b on the H_2^3 digest.
+inline std::array<uint8_t, 32> rivain_h2_digest(std::span<const uint8_t> chal2,
+                                                std::span<const uint8_t> qs_check,
+                                                std::span<const uint8_t> qs_proof) {
+    std::array<uint8_t, 32> h2_digest{};
+    faest::hash_state h2;
+    h2.init(faest::secpar::s128);
+    h2.update(chal2);
+    h2.update(qs_check);
+    h2.update(qs_proof);
+    h2.update_byte(8 + 3); // domain separator for H_2^3 (0x0b)
+    h2.finalize(h2_digest.data(), h2_digest.size());
+    return h2_digest;
+}
+
+inline void rivain_derive_keys_prefixes(std::span<const uint8_t, 32> h2_digest, faest::block128& k0,
+                                        faest::block128& k1, std::array<uint8_t, 16>& p0,
+                                        std::array<uint8_t, 16>& p1) {
+    constexpr std::string_view DOM0 = "MOLE-Rivain-CipherPoW-H0";
+    std::array<uint8_t, 64> buf{};
+    ScopedZero wipe_buf(buf);
+    faest::hash_state hs;
+    hs.init(faest::secpar::s128);
+    hs.update(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(DOM0.data()), DOM0.size()));
+    hs.update(h2_digest);
+    hs.finalize(buf.data(), buf.size());
+    // Key-selector domain bits (Fig. 2, kappa = 127): k0 || 0 and k1 || 1.
+    buf[0] &= 0xfeu;
+    buf[16] |= 0x01u;
+    memcpy(&k0, buf.data(), 16);
+    memcpy(&k1, buf.data() + 16, 16);
+    memcpy(p0.data(), buf.data() + 32, 16);
+    memcpy(p1.data(), buf.data() + 48, 16);
+    // Reserve bytes 0..3 for 32-bit counter (ell = 32) and set plaintext selector bit 1
+    // at bit 0 of byte 4 (theta = 95 prefix bits), disjoint from VOLEitH iv (bit 0 of byte 4 = 0).
+    p0[0] = p0[1] = p0[2] = p0[3] = 0;
+    p0[4] |= 0x01u;
+    p1[0] = p1[1] = p1[2] = p1[3] = 0;
+    p1[4] |= 0x01u;
+}
+
+template <size_t DELTA_BITS>
+inline void rivain_h1_delta(std::span<const uint8_t, 32> h2_digest, uint32_t ctr,
+                            std::span<const uint8_t, 16> c0, std::span<const uint8_t, 16> c1,
+                            std::span<uint8_t, 16> delta_out) {
+    static_assert(DELTA_BITS > 64 && DELTA_BITS <= 128, "DELTA_BITS must be in (64, 128]");
+    constexpr size_t ZERO_BITS = 128 - DELTA_BITS;
+    static_assert(ZERO_BITS < 64, "zero_bits must be strictly less than 64");
+
+    constexpr std::string_view DOM1 = "MOLE-Rivain-CipherPoW-H1";
+    std::array<uint8_t, 4> ctr_le = {static_cast<uint8_t>(ctr), static_cast<uint8_t>(ctr >> 8),
+                                     static_cast<uint8_t>(ctr >> 16),
+                                     static_cast<uint8_t>(ctr >> 24)};
+    ScopedZero wipe_ctr(ctr_le);
+    faest::hash_state hs;
+    hs.init(faest::secpar::s128);
+    hs.update(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(DOM1.data()), DOM1.size()));
+    hs.update(h2_digest);
+    hs.update(ctr_le);
+    hs.update(c0);
+    hs.update(c1);
+    hs.finalize(delta_out.data(), delta_out.size());
+    // Clear trailing (128 - DELTA_BITS) bits to satisfy faest_signature::check_format().
+    if constexpr (ZERO_BITS > 0) {
+        uint64_t hi = 0;
+        for (size_t j = 0; j < 8; ++j) {
+            hi |= uint64_t{delta_out[8 + j]} << (8 * j);
+        }
+        hi &= (uint64_t{1} << (64 - ZERO_BITS)) - 1;
+        for (size_t j = 0; j < 8; ++j) {
+            delta_out[8 + j] = static_cast<uint8_t>(hi >> (8 * j));
+        }
+    }
+}
+
+template <typename BAVC>
+bool rivain_grind_and_open(const faest::block_secpar<BAVC::secpar_v>* __restrict__ forest,
+                           const unsigned char* __restrict__ hashed_leaves,
+                           uint8_t* __restrict__ delta_out, uint8_t* __restrict__ opening,
+                           std::span<const uint8_t, 32> h2_digest, uint32_t* counter_out) {
+    static_assert(BAVC::secpar_v == faest::secpar::s128,
+                  "Rivain AES-128 CipherPoW requires secpar::s128");
+    static_assert(
+        BAVC::delta_bits_v == 120 || BAVC::delta_bits_v == 121,
+        "Rivain CipherPoW expects FAEST-EM-128f (delta_bits=120) or 128s (delta_bits=121)");
+    constexpr size_t ZERO_BITS = (128 - BAVC::delta_bits_v) + 3; // 11 (128f) or 10 (128s)
+    static_assert(ZERO_BITS >= 1 && ZERO_BITS <= 16, "ZERO_BITS must fit in 16-bit mask");
+
+    faest::block128 k0{}, k1{};
+    std::array<uint8_t, 16> p0{}, p1{};
+    faest::aes_round_keys<faest::secpar::s128> rk0{}, rk1{};
+    std::array<faest::block128, 8> b0{}, b1{};
+    std::array<uint8_t, 16> x0{}, x1{}, y{}, c0{}, c1{}, delta{};
+    std::array<uint8_t, BAVC::delta_bits_v> delta_bytes{};
+    ScopedZero wipe_k0(k0);
+    ScopedZero wipe_k1(k1);
+    ScopedZero wipe_p0(p0);
+    ScopedZero wipe_p1(p1);
+    ScopedZero wipe_rk0(rk0);
+    ScopedZero wipe_rk1(rk1);
+    ScopedZero wipe_b0(b0);
+    ScopedZero wipe_b1(b1);
+    ScopedZero wipe_x0(x0);
+    ScopedZero wipe_x1(x1);
+    ScopedZero wipe_y(y);
+    ScopedZero wipe_c0(c0);
+    ScopedZero wipe_c1(c1);
+    ScopedZero wipe_delta(delta);
+    ScopedZero wipe_delta_bytes(delta_bytes);
+
+    rivain_derive_keys_prefixes(h2_digest, k0, k1, p0, p1);
+    faest::aes_keygen<faest::secpar::s128>(&rk0, k0);
+    faest::aes_keygen<faest::secpar::s128>(&rk1, k1);
+
+    constexpr uint32_t MASK = (uint32_t{1} << ZERO_BITS) - 1;
+    uint32_t ctr = 0;
+    for (;;) {
+        for (size_t j = 0; j < 8; ++j) {
+            const uint32_t c = ctr + static_cast<uint32_t>(j);
+            x0 = p0;
+            x1 = p1;
+            x0[0] = x1[0] = static_cast<uint8_t>(c);
+            x0[1] = x1[1] = static_cast<uint8_t>(c >> 8);
+            x0[2] = x1[2] = static_cast<uint8_t>(c >> 16);
+            x0[3] = x1[3] = static_cast<uint8_t>(c >> 24);
+            memcpy(&b0[j], x0.data(), 16);
+            memcpy(&b1[j], x1.data(), 16);
+        }
+        faest::aes_ecb<faest::secpar::s128, 1, 8>(&rk0, b0.data());
+        faest::aes_ecb<faest::secpar::s128, 1, 8>(&rk1, b1.data());
+        for (size_t j = 0; j < 8; ++j) {
+            const faest::block128 yblk = b0[j] ^ b1[j];
+            memcpy(y.data(), &yblk, 16);
+            const uint32_t low = uint32_t{y[0]} | (uint32_t{y[1]} << 8);
+            if ((low & MASK) != 0) {
+                continue;
+            }
+            memcpy(c0.data(), &b0[j], 16);
+            memcpy(c1.data(), &b1[j], 16);
+            const uint32_t cand_ctr = ctr + static_cast<uint32_t>(j);
+            rivain_h1_delta<BAVC::delta_bits_v>(h2_digest, cand_ctr, c0, c1, delta);
+            faest::expand_bits_to_bytes(delta_bytes.data(), BAVC::delta_bits_v, delta.data());
+            if (BAVC::open(forest, hashed_leaves, delta_bytes.data(), opening)) {
+                *counter_out = cand_ctr;
+                memcpy(delta_out, delta.data(), 16);
+                return true;
+            }
+        }
+        if (ctr > UINT32_MAX - 8) {
+            return false;
+        }
+        ctr += 8;
+    }
+}
+
+template <typename BAVC>
+bool rivain_verify_pow_and_delta(std::span<const uint8_t, 32> h2_digest,
+                                 std::span<const uint8_t, 4> ctr_bytes,
+                                 std::span<const uint8_t, 16> delta_in) {
+    static_assert(BAVC::secpar_v == faest::secpar::s128,
+                  "Rivain AES-128 CipherPoW requires secpar::s128");
+    static_assert(
+        BAVC::delta_bits_v == 120 || BAVC::delta_bits_v == 121,
+        "Rivain CipherPoW expects FAEST-EM-128f (delta_bits=120) or 128s (delta_bits=121)");
+    constexpr size_t ZERO_BITS = (128 - BAVC::delta_bits_v) + 3; // 11 (128f) or 10 (128s)
+    static_assert(ZERO_BITS >= 1 && ZERO_BITS <= 16, "ZERO_BITS must fit in 16-bit mask");
+
+    faest::block128 k0{}, k1{}, b0{}, b1{};
+    std::array<uint8_t, 16> p0{}, p1{}, y{}, c0{}, c1{}, delta_check{};
+    faest::aes_round_keys<faest::secpar::s128> rk0{}, rk1{};
+    ScopedZero wipe_k0(k0);
+    ScopedZero wipe_k1(k1);
+    ScopedZero wipe_b0(b0);
+    ScopedZero wipe_b1(b1);
+    ScopedZero wipe_p0(p0);
+    ScopedZero wipe_p1(p1);
+    ScopedZero wipe_y(y);
+    ScopedZero wipe_c0(c0);
+    ScopedZero wipe_c1(c1);
+    ScopedZero wipe_delta_check(delta_check);
+    ScopedZero wipe_rk0(rk0);
+    ScopedZero wipe_rk1(rk1);
+
+    rivain_derive_keys_prefixes(h2_digest, k0, k1, p0, p1);
+    faest::aes_keygen<faest::secpar::s128>(&rk0, k0);
+    faest::aes_keygen<faest::secpar::s128>(&rk1, k1);
+    const uint32_t ctr = uint32_t{ctr_bytes[0]} | (uint32_t{ctr_bytes[1]} << 8) |
+                         (uint32_t{ctr_bytes[2]} << 16) | (uint32_t{ctr_bytes[3]} << 24);
+    for (size_t i = 0; i < 4; ++i) {
+        p0[i] = p1[i] = ctr_bytes[i];
+    }
+    memcpy(&b0, p0.data(), 16);
+    memcpy(&b1, p1.data(), 16);
+    faest::aes_ecb<faest::secpar::s128, 1, 1>(&rk0, &b0);
+    faest::aes_ecb<faest::secpar::s128, 1, 1>(&rk1, &b1);
+    const faest::block128 yblk = b0 ^ b1;
+    memcpy(y.data(), &yblk, 16);
+    memcpy(c0.data(), &b0, 16);
+    memcpy(c1.data(), &b1, 16);
+    constexpr uint32_t MASK = (uint32_t{1} << ZERO_BITS) - 1;
+    if (((uint32_t{y[0]} | (uint32_t{y[1]} << 8)) & MASK) != 0) {
+        return false;
+    }
+    rivain_h1_delta<BAVC::delta_bits_v>(h2_digest, ctr, c0, c1, delta_check);
+    return memcmp(delta_in.data(), delta_check.data(), 16) == 0;
+}
 
 template <typename Relation> using relation_params = typename Relation::params;
 
@@ -152,7 +386,7 @@ template <typename Relation> struct PendingProof {
 //
 // TODO(cjpatton) Propose adding the `chal1_binder` to the FAEST spec. It would probably make sense
 // to length prefix it so it can have arbitrary length. (Likewise for `chal2_binder`).
-template <typename Relation>
+template <typename Relation, bool CipherPoW = USE_CIPHERPOW<Relation>>
 PendingProof<Relation>
 voleith_vole_gen(proof_span<Relation> proof_bytes, const typename Relation::instance* instance,
                  witness_prefix_span<Relation> witness_prefix, const ProveSeed<Relation>& rho,
@@ -198,6 +432,17 @@ voleith_vole_gen(proof_span<Relation> proof_bytes, const typename Relation::inst
     hasher.update(&mu, sizeof(mu));
     hasher.update_byte(4); // domain separator for H_4
     hasher.finalize(&iv, sizeof(iv));
+    if constexpr (CipherPoW) {
+        static_assert(!is_owf_with_aes_ecb(P::owf_v) && !is_owf_with_aes_em(P::owf_v),
+                      "Rivain CipherPoW requires a non-AES OWF parameter set");
+        // Rivain Configuration 2 plaintext domain separation: clear bit 0 of byte 4
+        // (untouched add32 lane 1) on all VOLEitH PRG/BAVC/leaf-hash AES calls.
+        std::array<uint8_t, sizeof(iv)> iv_b{};
+        ScopedZero wipe_iv(iv_b);
+        memcpy(iv_b.data(), &iv, sizeof(iv));
+        iv_b[4] &= 0xfeu;
+        memcpy(&iv, iv_b.data(), sizeof(iv));
+    }
 
     auto allocated_vole_com_data = vole_commit_data<P, false>::alloc();
     if (!allocated_vole_com_data) {
@@ -252,7 +497,7 @@ voleith_vole_gen(proof_span<Relation> proof_bytes, const typename Relation::inst
 // happens with negligible probability). Exceptions thrown by Relation::hash_instance or
 // Relation::constraints are propagated. If this throws, the contents of proof_bytes are
 // unspecified.
-template <typename Relation>
+template <typename Relation, bool CipherPoW = USE_CIPHERPOW<Relation>>
 void voleith_prove_commit(proof_span<Relation> proof_bytes,
                           const typename Relation::instance& instance,
                           witness_suffix_span<Relation> witness_suffix,
@@ -301,16 +546,27 @@ void voleith_prove_commit(proof_span<Relation> proof_bytes,
              qs_check.data());
 
     // chal3 <- H_2^3(chal2 || \tilde{a}_0 || \tilde{a}_1 || ... || ctr), where ctr is chosen
-    // such that the last w_grind bits of chal3 are zero ("grinding").
-    hash_state_x4 grinding_hasher;
-    grinding_hasher.init(S);
-    grinding_hasher.update_1(chal2);
-    grinding_hasher.update_1(qs_check);
-    grinding_hasher.update_1(proof.qs_proof());
-    uint32_t counter;
-    const bool open_success = grind_and_open<typename P::bavc_t>(
-        vole_com_data.forest().data(), vole_com_data.hashed_leaves().data(), proof.delta().data(),
-        proof.veccom_open().data(), &grinding_hasher, &counter);
+    // such that the last w_grind bits of chal3 are zero ("grinding"), or via Rivain CipherPoW.
+    uint32_t counter = 0;
+    bool open_success = false;
+    if constexpr (CipherPoW) {
+        static_assert(!is_owf_with_aes_ecb(P::owf_v) && !is_owf_with_aes_em(P::owf_v),
+                      "Rivain CipherPoW requires a non-AES OWF parameter set");
+        auto h2_digest = rivain_h2_digest(chal2, qs_check, proof.qs_proof());
+        ScopedZero wipe_h2(h2_digest);
+        open_success = rivain_grind_and_open<typename P::bavc_t>(
+            vole_com_data.forest().data(), vole_com_data.hashed_leaves().data(),
+            proof.delta().data(), proof.veccom_open().data(), h2_digest, &counter);
+    } else {
+        hash_state_x4 grinding_hasher;
+        grinding_hasher.init(S);
+        grinding_hasher.update_1(chal2);
+        grinding_hasher.update_1(qs_check);
+        grinding_hasher.update_1(proof.qs_proof());
+        open_success = grind_and_open<typename P::bavc_t>(
+            vole_com_data.forest().data(), vole_com_data.hashed_leaves().data(),
+            proof.delta().data(), proof.veccom_open().data(), &grinding_hasher, &counter);
+    }
     // The grinding loop only fails if the 32-bit counter overflows, which happens with
     // negligible probability.
     if (!open_success) {
@@ -329,14 +585,14 @@ void voleith_prove_commit(proof_span<Relation> proof_bytes,
 // Throws std::bad_alloc if memory allocation fails and std::runtime_error if grinding fails (which
 // happens with negligible probability). Exceptions thrown by Relation::hash_instance or
 // Relation::constraints are propagated.
-template <typename Relation>
+template <typename Relation, bool CipherPoW = USE_CIPHERPOW<Relation>>
 void voleith_prove(proof_span<Relation> proof_bytes, witness_span<Relation> witness,
                    const typename Relation::instance& instance, const ProveSeed<Relation>& rho) {
-    auto pending = voleith_vole_gen<Relation>(
+    auto pending = voleith_vole_gen<Relation, CipherPoW>(
         proof_bytes, &instance, witness.template first<WITNESS_PREFIX_BYTES<Relation>>(), rho);
-    voleith_prove_commit<Relation>(proof_bytes, instance,
-                                   witness.template last<WITNESS_SUFFIX_BYTES<Relation>>(),
-                                   std::move(pending));
+    voleith_prove_commit<Relation, CipherPoW>(
+        proof_bytes, instance, witness.template last<WITNESS_SUFFIX_BYTES<Relation>>(),
+        std::move(pending));
 }
 
 template <typename Relation> struct PendingVerification {
@@ -355,7 +611,7 @@ template <typename Relation> struct PendingVerification {
 //
 // Throws std::bad_alloc if memory allocation fails. Exceptions thrown by Relation::hash_instance
 // are propagated. An invalid proof never causes an exception.
-template <typename Relation>
+template <typename Relation, bool CipherPoW = USE_CIPHERPOW<Relation>>
 std::optional<PendingVerification<Relation>>
 voleith_vole_reconstruct(const_proof_span<Relation> proof_bytes,
                          const typename Relation::instance* instance,
@@ -381,6 +637,17 @@ voleith_vole_reconstruct(const_proof_span<Relation> proof_bytes,
     hasher.update(&mu, sizeof(mu));
     hasher.update_byte(4); // domain separator for H_4
     hasher.finalize(&iv, sizeof(iv));
+    if constexpr (CipherPoW) {
+        static_assert(!is_owf_with_aes_ecb(P::owf_v) && !is_owf_with_aes_em(P::owf_v),
+                      "Rivain CipherPoW requires a non-AES OWF parameter set");
+        // Rivain Configuration 2 plaintext domain separation: clear bit 0 of byte 4
+        // (untouched add32 lane 1) on all VOLEitH PRG/BAVC/leaf-hash AES calls.
+        std::array<uint8_t, sizeof(iv)> iv_b{};
+        ScopedZero wipe_iv(iv_b);
+        memcpy(iv_b.data(), &iv, sizeof(iv));
+        iv_b[4] &= 0xfeu;
+        memcpy(&iv, iv_b.data(), sizeof(iv));
+    }
 
     block_secpar<S> delta;
     memcpy(&delta, proof.delta().data(), sizeof(delta));
@@ -422,7 +689,7 @@ voleith_vole_reconstruct(const_proof_span<Relation> proof_bytes,
 //
 // Throws std::bad_alloc if memory allocation fails. Exceptions thrown by Relation::hash_instance or
 // Relation::constraints are propagated. An invalid proof never causes an exception.
-template <typename Relation>
+template <typename Relation, bool CipherPoW = USE_CIPHERPOW<Relation>>
 bool voleith_verify_commit(const_proof_span<Relation> proof_bytes,
                            const typename Relation::instance& instance,
                            PendingVerification<Relation> pending,
@@ -473,17 +740,26 @@ bool voleith_verify_commit(const_proof_span<Relation> proof_bytes,
     std::array<uint8_t, CP::QS::CHECK_BYTES> qs_check;
     qs.verify(vole_com_data.q_mask().data(), proof.qs_proof().data(), qs_check.data());
 
-    // chal3 <- H_2^3(chal2 || \tilde{a}_0 || \tilde{a}_1 || ... || ctr)
-    block_secpar<S> delta_check;
-    hasher.init(S);
-    hasher.update(chal2);
-    hasher.update(qs_check);
-    hasher.update(proof.qs_proof());
-    hasher.update(proof.grinding_ctr());
-    hasher.update_byte(8 + 3); // domain separator for H_2^3
-    hasher.finalize(&delta_check, sizeof(delta_check));
+    if constexpr (CipherPoW) {
+        static_assert(!is_owf_with_aes_ecb(P::owf_v) && !is_owf_with_aes_em(P::owf_v),
+                      "Rivain CipherPoW requires a non-AES OWF parameter set");
+        auto h2_digest = rivain_h2_digest(chal2, qs_check, proof.qs_proof());
+        ScopedZero wipe_h2(h2_digest);
+        return rivain_verify_pow_and_delta<typename P::bavc_t>(h2_digest, proof.grinding_ctr(),
+                                                               proof.delta());
+    } else {
+        // chal3 <- H_2^3(chal2 || \tilde{a}_0 || \tilde{a}_1 || ... || ctr)
+        block_secpar<S> delta_check;
+        hasher.init(S);
+        hasher.update(chal2);
+        hasher.update(qs_check);
+        hasher.update(proof.qs_proof());
+        hasher.update(proof.grinding_ctr());
+        hasher.update_byte(8 + 3); // domain separator for H_2^3
+        hasher.finalize(&delta_check, sizeof(delta_check));
 
-    return memcmp(proof.delta().data(), &delta_check, sizeof(delta_check)) == 0;
+        return memcmp(proof.delta().data(), &delta_check, sizeof(delta_check)) == 0;
+    }
 }
 
 // Verify a proof of knowledge of a witness that satisfies Relation for instance.
@@ -492,11 +768,12 @@ bool voleith_verify_commit(const_proof_span<Relation> proof_bytes,
 //
 // Throws std::bad_alloc if memory allocation fails. Exceptions thrown by Relation::hash_instance or
 // Relation::constraints are propagated. An invalid proof never causes an exception.
-template <typename Relation>
+template <typename Relation, bool CipherPoW = USE_CIPHERPOW<Relation>>
 bool voleith_verify(const_proof_span<Relation> proof_bytes,
                     const typename Relation::instance& instance) {
-    auto pending = voleith_vole_reconstruct<Relation>(proof_bytes, &instance);
-    return pending && voleith_verify_commit<Relation>(proof_bytes, instance, std::move(*pending));
+    auto pending = voleith_vole_reconstruct<Relation, CipherPoW>(proof_bytes, &instance);
+    return pending &&
+           voleith_verify_commit<Relation, CipherPoW>(proof_bytes, instance, std::move(*pending));
 }
 
 } // namespace vole_mole::detail

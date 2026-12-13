@@ -8,4 +8,8 @@
 // PomFRIT always uses FAEST-EM-128f regardless of this setting.
 #define VOLE_MOLE_EM128S @VOLE_MOLE_EM128S@
 
+// Select Rivain Configuration 2 AES-128 CipherPoW (1) or standard SHAKE grinding (0, default)
+// for VOLE-ACT and VOLE-IHAT. PomFRIT always uses standard SHAKE grinding.
+#define VOLE_MOLE_RIVAIN_CIPHERPOW @VOLE_MOLE_RIVAIN_CIPHERPOW@
+
 #endif

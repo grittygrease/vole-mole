@@ -326,13 +326,14 @@ TEST(Pomfrit, ProofLabelOffsetIsNotCorrectionPlusR) {
     static_assert(Proof::SIZE_CORRECTION == pomfrit::detail::REDEEM_WITNESS_BYTES);
 }
 
-// PomFRIT remains pinned to FAEST-EM-128f and matches its upstream KAT vector identically
-// regardless of VOLE-ACT/VOLE-IHAT suite configuration flags.
+// PomFRIT remains pinned to FAEST-EM-128f with standard SHAKE grinding and matches its upstream
+// KAT vector identically regardless of VOLE-ACT/VOLE-IHAT suite configuration flags.
 TEST(Pomfrit, IsolatedFromSuiteConfigAndMatchesUpstreamKat) {
     using EM128F = faest::v3::faest_em_128_f;
     static_assert(std::is_same_v<RedeemParams::bavc_t, EM128F::bavc_t>);
     static_assert(RedeemParams::tau_v == EM128F::tau_v);
     static_assert(RedeemParams::delta_bits_v == EM128F::delta_bits_v);
+    static_assert(!vole_mole::detail::USE_CIPHERPOW<RedeemRelation>);
     static_assert(SIGNATURE_BYTES == 5643);
 
     const auto& [pk, sk] = uov_key_pair();

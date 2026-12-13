@@ -108,6 +108,7 @@ static_assert(UNBOUND_ISSUE_WIT_OFF_R == 0 && R_BYTES >= UnboundIssueParams::sec
 
 struct UnboundIssueRelation {
     using params = UnboundIssueParams;
+    static constexpr bool USE_CIPHERPOW = RIVAIN_CIPHERPOW;
 
     struct instance {
         Commitment t;

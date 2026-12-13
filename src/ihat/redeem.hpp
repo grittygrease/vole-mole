@@ -135,6 +135,7 @@ static_assert(REDEEM_WIT_OFF_R == 0 && R_BYTES >= RedeemParams::secpar_bytes);
 
 struct RedeemRelation {
     using params = RedeemParams;
+    static constexpr bool USE_CIPHERPOW = RIVAIN_CIPHERPOW;
 
     using instance = RedeemInstance;
 

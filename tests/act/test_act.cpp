@@ -136,7 +136,7 @@ Token spend_and_finalize(Token t, Credits d, Credits refund) {
 // by several spends, each spending the change token of the previous one. Verification of the stored
 // messages also catches changes that break compatibility with existing proofs.
 TEST(Act, KnownAnswers) {
-    if constexpr (!EM128S) {
+    if constexpr (!EM128S && !RIVAIN_CIPHERPOW) {
         std::ifstream in(std::string(VOLE_MOLE_TEST_DATA_DIR) + "/act/act_kat.txt");
         ASSERT_TRUE(in.is_open()) << "can't open act/act_kat.txt";
         size_t count = 0;
@@ -273,8 +273,16 @@ TEST(Act, KnownAnswers) {
         auto res1 = issue_request_with_seed(T_INIT, CTX_ISS, SEED);
         auto res2 = issue_request_with_seed(T_INIT, CTX_ISS, SEED);
         EXPECT_TRUE(std::ranges::equal(res1.request, res2.request));
-        EXPECT_EQ(shake128_hex(res1.request),
-                  "717f7416c6bcc66403038a288e20e5c5c47f35dbb48864256a2c198981ebc810");
+        if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+            EXPECT_EQ(shake128_hex(res1.request),
+                      "ee2e93f77186baa5383c9aad3a0929c360cb9542b4f147463bd9f5964d74bd58");
+        } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
+            EXPECT_EQ(shake128_hex(res1.request),
+                      "717f7416c6bcc66403038a288e20e5c5c47f35dbb48864256a2c198981ebc810");
+        } else {
+            EXPECT_EQ(shake128_hex(res1.request),
+                      "12e8cce753e6707efe149acb0d1aff13cf28f44bbacda02050a6f110558cb801");
+        }
         const auto issue_resp = issue_response(sk, res1.request, T_INIT, CTX_ISS);
         ASSERT_TRUE(issue_resp.has_value());
         auto tok = std::move(res1.pending_token).finalize_issue(pk, *issue_resp);
@@ -286,8 +294,16 @@ TEST(Act, KnownAnswers) {
         auto [pending_sp2, sp_req2] =
             spend_request_with_seed(std::move(*tok), pk, D, CTX_ISS, SPEND_SEED);
         EXPECT_TRUE(std::ranges::equal(sp_req1, sp_req2));
-        EXPECT_EQ(shake128_hex(sp_req1),
-                  "da0b1f51d28d2daeba8a8047688ebea5c955f332624692c75822e5b19f052792");
+        if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+            EXPECT_EQ(shake128_hex(sp_req1),
+                      "49f710e5a592a7a4df41fc5e1d600055145af8e1b085e0abaabad0c49a4c7a75");
+        } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
+            EXPECT_EQ(shake128_hex(sp_req1),
+                      "da0b1f51d28d2daeba8a8047688ebea5c955f332624692c75822e5b19f052792");
+        } else {
+            EXPECT_EQ(shake128_hex(sp_req1),
+                      "80da5fcd0dbc2c6e26c32d5c73acc2085ac2bf75ccfbec756b50f9fb4fc4164b");
+        }
         const auto sp_resp = spend_response(sk, sp_req1, CTX_ISS, 3);
         ASSERT_TRUE(sp_resp.has_value());
         EXPECT_EQ(sp_resp->nf, spent_nf);
@@ -334,14 +350,22 @@ TEST(IssueRequest, IsDeterministicGivenSeed) {
 //   hashlib.shake_128(b"rata" + bytes([0]) + b"s0" + bytes(range(0x50, 0x70))).digest(40)
 TEST(IssueRequest, SeedExpansion) {
     const auto res = make_request();
-    if constexpr (!EM128S) {
+    if constexpr (!EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
                   "7612f388f3724e85e9c9aa88372e6912b1d2a68d146921b8");
         EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "87eb374302bde91afcbc7b3c0eb9e437");
-    } else {
+    } else if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+        EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
+                  "09058db69d022272de020a20ee10b3941ecf8428f5c19f85");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "ca5ef092c4fbcbcbcb63b1f77cd20421");
+    } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
                   "9a24a3308f652120b37df00e8d0ed0d7173bfd6a7a02d019");
         EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "087de77ddbc153f1ccd4a3ae8844ccca");
+    } else {
+        EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
+                  "dc216c25a42d7cb42c0bcce174720c26fe7ef398127bef02");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "3d508f1ced5677ae3f86486fe0a3caf2");
     }
 }
 
@@ -476,14 +500,22 @@ TEST(Spend, RequestCommitsToChange) {
 //   hashlib.shake_128(b"rata" + bytes([0]) + b"s1" + bytes(range(0x90, 0xb0))).digest(40)
 TEST(Spend, SeedExpansion) {
     const auto& pending = spend().pending_spend;
-    if constexpr (!EM128S) {
+    if constexpr (!EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(TokenAccess::nf(pending)),
                   "58fa7546975d04c1dba6d8a365dfd4f138a3c373dd08b9c1");
         EXPECT_EQ(to_hex(TokenAccess::r(pending)), "43f6610987f51be512b1dc604d6eb722");
-    } else {
+    } else if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+        EXPECT_EQ(to_hex(TokenAccess::nf(pending)),
+                  "e556171b221bdb8b724ccc4bbe8a59b91e796468e8e721b9");
+        EXPECT_EQ(to_hex(TokenAccess::r(pending)), "75aaebefe58f466a5b673e90480f02ea");
+    } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(TokenAccess::nf(pending)),
                   "bdf3b2c68ee8b5ae19dead1781b14c6df9842548eba321e7");
         EXPECT_EQ(to_hex(TokenAccess::r(pending)), "9b7dbcf97d698112006089598c9a2e4e");
+    } else {
+        EXPECT_EQ(to_hex(TokenAccess::nf(pending)),
+                  "7d4207412b257a72e3a1a23f0f5675850b3cf16378e4f3d3");
+        EXPECT_EQ(to_hex(TokenAccess::r(pending)), "7ff24c2a4fa64144bc8122b0f7c7b5ce");
     }
 }
 

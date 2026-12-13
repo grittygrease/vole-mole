@@ -72,7 +72,7 @@ bool verifies(const IssueRequest& request, const Context& ctx_iss) {
 // Freeze both witness layouts and the complete deterministic protocol transcript. Verification
 // of the stored messages also catches changes that break compatibility with existing proofs.
 TEST(Ihat, KnownAnswers) {
-    if constexpr (!EM128S) {
+    if constexpr (!EM128S && !RIVAIN_CIPHERPOW) {
         std::ifstream in(std::string(VOLE_MOLE_TEST_DATA_DIR) + "/ihat/ihat_kat.txt");
         ASSERT_TRUE(in.is_open()) << "can't open ihat/ihat_kat.txt";
         size_t count = 0;
@@ -190,8 +190,16 @@ TEST(Ihat, KnownAnswers) {
         auto res1 = issue_request_with_seed(CTX_ISS, CTX_RED, SEED);
         auto res2 = issue_request_with_seed(CTX_ISS, CTX_RED, SEED);
         EXPECT_TRUE(std::ranges::equal(res1.request, res2.request));
-        EXPECT_EQ(shake128_hex(res1.request),
-                  "9b73e667a023bfeca6d5bf7fdf9497f998caaab0399070a7b0d1e4b4c0a78bd6");
+        if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+            EXPECT_EQ(shake128_hex(res1.request),
+                      "d3b4525cb3f27f62f727f6c9c61f17cac66c4daea9bed30af4906e68051eae60");
+        } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
+            EXPECT_EQ(shake128_hex(res1.request),
+                      "9b73e667a023bfeca6d5bf7fdf9497f998caaab0399070a7b0d1e4b4c0a78bd6");
+        } else {
+            EXPECT_EQ(shake128_hex(res1.request),
+                      "9f245466ae255e14188e5eae100f64777ca80fd31b1b5d7e072875ef31c9248a");
+        }
         const auto resp = issue_response(sk, res1.request, CTX_ISS);
         ASSERT_TRUE(resp.has_value());
         auto tok = std::move(res1.pending_token).finalize_issue(pk, *resp);
@@ -203,8 +211,16 @@ TEST(Ihat, KnownAnswers) {
         const auto red2 = redeem_request_with_seed(std::move(*tok), set, CTX_ISS, CTX_RED,
                                                    CHALLENGE_DIGEST, redeem_seed);
         EXPECT_TRUE(std::ranges::equal(red1, red2));
-        EXPECT_EQ(shake128_hex(red1),
-                  "2a8ed0b20937f92144a5008281270735b3d0237f805ec6ef6677d7d0a56782c8");
+        if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+            EXPECT_EQ(shake128_hex(red1),
+                      "349c981e0f50116d670aaf065b9f8e1fe89ecc68daa06c3ca161f673619ba9c6");
+        } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
+            EXPECT_EQ(shake128_hex(red1),
+                      "2a8ed0b20937f92144a5008281270735b3d0237f805ec6ef6677d7d0a56782c8");
+        } else {
+            EXPECT_EQ(shake128_hex(red1),
+                      "04337b96507b9011ea5099ead809926715fcf099dd473fe72875e9eefbfe6825");
+        }
         const auto nf = finalize_redeem(set, red1, CTX_ISS, CTX_RED, CHALLENGE_DIGEST);
         ASSERT_TRUE(nf.has_value());
         EXPECT_EQ(*nf, TokenAccess::nf(res2.pending_token));
@@ -268,14 +284,22 @@ TEST(IssueRequest, IsDeterministicGivenSeed) {
 //   hashlib.shake_128(b"mous" + bytes([0]) + b"s0" + bytes(range(0x50, 0x70))).digest(40)
 TEST(IssueRequest, SeedExpansion) {
     const auto res = make_request(); // with SEED = 0x50, 0x51, ..., 0x6f
-    if constexpr (!EM128S) {
+    if constexpr (!EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
                   "39ea71885735b7cb7ed10f5c15d80324aa13211797b38454");
         EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "abe623fded3e3293e9e07f55e05b2eca");
-    } else {
+    } else if constexpr (!EM128S && RIVAIN_CIPHERPOW) {
+        EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
+                  "b41dd96130a241da1594aad4b89092b3db875caf3b76399b");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "68595225f5a5071fcf7016148f0ea5dc");
+    } else if constexpr (EM128S && !RIVAIN_CIPHERPOW) {
         EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
                   "9dfecc1d063fe66b4bdff2c936376ceb6dcce0fc122c0f6e");
         EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "97f63cda46508a9ad714b9ef6c9c3d4d");
+    } else {
+        EXPECT_EQ(to_hex(TokenAccess::nf(res.pending_token)),
+                  "80b13a7d2f80ac9af7e55cd975ee6cce255a7a872ebf0b83");
+        EXPECT_EQ(to_hex(TokenAccess::r(res.pending_token)), "1e2a62f6a659fd8379626c0c14c8eec5");
     }
 }
 

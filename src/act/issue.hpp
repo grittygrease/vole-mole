@@ -145,6 +145,7 @@ static_assert(ISSUE_WIT_OFF_R == 0 && R_BYTES >= IssueParams::secpar_bytes);
 
 struct IssueRelation {
     using params = IssueParams;
+    static constexpr bool USE_CIPHERPOW = RIVAIN_CIPHERPOW;
 
     struct instance {
         Commitment c;

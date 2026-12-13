@@ -28,6 +28,22 @@ jobs:
             sanitize: false
             suite: em128s
             meson_args: -Dem128s=true
+          - os: ubuntu-latest
+            sanitize: false
+            suite: cipherpow
+            meson_args: -Drivain_cipherpow=true
+          - os: macos-latest
+            sanitize: false
+            suite: cipherpow
+            meson_args: -Drivain_cipherpow=true
+          - os: ubuntu-latest
+            sanitize: false
+            suite: em128s-cipherpow
+            meson_args: -Dem128s=true -Drivain_cipherpow=true
+          - os: macos-latest
+            sanitize: false
+            suite: em128s-cipherpow
+            meson_args: -Dem128s=true -Drivain_cipherpow=true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
